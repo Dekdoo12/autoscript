@@ -1,6 +1,7 @@
 #!/bin/bash
 # UPDATE SCRIPT - versi verbose: tiap langkah tampil + lama waktunya
 REPO="https://raw.githubusercontent.com/Dekdoo12/autoscript/main"
+V5_LOCAL_MENU="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/Cdy/menu.zip"
 PASS="HeyHeyMauDecryptYaAwokawok"
 WGET="wget --timeout=20 --tries=3 -q --show-progress"
 WORK="/tmp/upd"
@@ -38,7 +39,11 @@ stop_limit() {
 
 unduh_menu() {
     rm -rf "$WORK" && mkdir -p "$WORK" && cd "$WORK" || return 1
-    $WGET -O menu.zip "$REPO/Cdy/menu.zip" || return 1
+    if [[ -f "$V5_LOCAL_MENU" ]]; then
+        cp -- "$V5_LOCAL_MENU" menu.zip || return 1
+    else
+        $WGET -O menu.zip "$REPO/Cdy/menu.zip" || return 1
+    fi
     [[ -s menu.zip ]] || { echo "   menu.zip kosong"; return 1; }
     echo "   ukuran menu.zip: $(du -h menu.zip | cut -f1)"
 }

@@ -5,10 +5,6 @@
 ### PERINTAH UPDATE 
 <pre><code>wget -q https://raw.githubusercontent.com/Dekdoo12/autoscript/main/update.sh && chmod +x update.sh && ./update.sh</code></pre>
 
-### UPDATE XRAY (VPS yang sudah berjalan)
-<pre><code>wget -q https://raw.githubusercontent.com/Dekdoo12/autoscript/main/update-xray.sh && chmod +x update-xray.sh && ./update-xray.sh</code></pre>
-Rollback: <code>./update-xray.sh --rollback</code>
-
 ### FITUR TAMBAHAN
 - Tambah Swap 1GiB
 - Pemasangan yang dinamis

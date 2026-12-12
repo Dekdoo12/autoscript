@@ -110,8 +110,7 @@ fi
 echo -e "\e[32mloading...\e[0m"
 clear
 REPO="https://raw.githubusercontent.com/Dekdoo12/autoscript/main/"
-# Versi Xray dipin (ubah di sini saja). Jangan pakai "latest" otomatis.
-XRAY_VER="26.11.9"
+V5_LOCAL_MENU="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/Cdy/menu.zip"
 start=$(date +%s)
 secs_to_human() {
 echo "Installation time : $((${1} / 3600)) hours $(((${1} / 60) % 60)) minute's $((${1} % 60)) seconds"
@@ -294,21 +293,20 @@ clear
 function pasang_ssl() {
 clear
 print_install "Memasang SSL Pada Domain"
-rm -rf /etc/xray/xray.key
-rm -rf /etc/xray/xray.crt
-domain=$(cat /root/domain)
-STOPWEBSERVER=$(lsof -i:80 | cut -d' ' -f1 | awk 'NR==2 {print $1}')
-rm -rf /root/.acme.sh
-mkdir /root/.acme.sh
-[ -n "$STOPWEBSERVER" ] && systemctl stop "$STOPWEBSERVER" || true
-systemctl stop nginx
-curl https://acme-install.netlify.app/acme.sh -o /root/.acme.sh/acme.sh
-chmod +x /root/.acme.sh/acme.sh
-/root/.acme.sh/acme.sh --upgrade --auto-upgrade
-/root/.acme.sh/acme.sh --set-default-ca --server letsencrypt
-/root/.acme.sh/acme.sh --issue -d $domain --standalone -k ec-256
-~/.acme.sh/acme.sh --installcert -d $domain --fullchainpath /etc/xray/xray.crt --keypath /etc/xray/xray.key --ecc
-chmod 777 /etc/xray/xray.key
+domain=$(cat /etc/xray/domain) || return 1
+[[ -n "$domain" ]] || { echo "Domain kosong" >&2; return 1; }
+mkdir -p /root/.acme.sh || return 1
+systemctl stop nginx haproxy || return 1
+if [[ ! -x /root/.acme.sh/acme.sh ]]; then
+    curl -fsSL https://acme-install.netlify.app/acme.sh -o /root/.acme.sh/acme.sh || return 1
+    chmod +x /root/.acme.sh/acme.sh || return 1
+    /root/.acme.sh/acme.sh --upgrade --auto-upgrade || return 1
+fi
+/root/.acme.sh/acme.sh --set-default-ca --server letsencrypt || return 1
+/root/.acme.sh/acme.sh --issue -d "$domain" --standalone -k ec-256 --force || return 1
+(umask 077; /root/.acme.sh/acme.sh --installcert -d "$domain" --fullchainpath /etc/xray/xray.crt --keypath /etc/xray/xray.key --ecc) || return 1
+test -s /etc/xray/xray.crt && test -s /etc/xray/xray.key || return 1
+chmod 600 /etc/xray/xray.key || return 1
 print_success "SSL Certificate"
 }
 function make_folder_xray() {
@@ -354,21 +352,16 @@ echo "& plughin Account" >>/etc/ssh/.ssh.db
 }
 function install_xray() {
 clear
-print_install "Core Xray ${XRAY_VER}"
+print_install "Core Xray 1.8.24 Latest Version"
 domainSock_dir="/run/xray";! [ -d $domainSock_dir ] && mkdir  $domainSock_dir
 chown www-data.www-data $domainSock_dir
-bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install -u www-data --version ${XRAY_VER}
-if [ ! -x /usr/local/bin/xray ]; then
-echo "Xray-install gagal, memasang langsung dari rilis resmi XTLS ..."
-wget -q -O /tmp/update-xray.sh "${REPO}update-xray.sh" && bash /tmp/update-xray.sh --install-only "${XRAY_VER}"
-rm -f /tmp/update-xray.sh
-fi
-mkdir -p /usr/local/share/xray
+latest_version="$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases | grep tag_name | sed -E 's/.*"v(.*)".*/\1/' | head -n 1)"
+bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install -u www-data --version 1.8.24
 wget -O /etc/xray/config.json "${REPO}Cfg/config.json" >/dev/null 2>&1
 wget -O /etc/systemd/system/runn.service "${REPO}Fls/runn.service" >/dev/null 2>&1
 domain=$(cat /etc/xray/domain)
 IPVS=$(cat /etc/xray/ipvps)
-print_success "Core Xray ${XRAY_VER}"
+print_success "Core Xray 1.8.24 Latest Version"
 clear
 curl -s ipinfo.io/city >>/etc/xray/city
 curl -s ipinfo.io/org | cut -d " " -f 2-10 >>/etc/xray/isp
@@ -378,7 +371,9 @@ wget -O /etc/nginx/conf.d/xray.conf "${REPO}Cfg/xray.conf" >/dev/null 2>&1
 sed -i "s/xxx/${domain}/g" /etc/haproxy/haproxy.cfg
 sed -i "s/xxx/${domain}/g" /etc/nginx/conf.d/xray.conf
 curl ${REPO}Cfg/nginx.conf > /etc/nginx/nginx.conf
-cat /etc/xray/xray.crt /etc/xray/xray.key | tee /etc/haproxy/hap.pem
+test -s /etc/xray/xray.crt && test -s /etc/xray/xray.key || { echo "SSL belum tersedia" >&2; return 1; }
+(umask 077; cat /etc/xray/xray.crt /etc/xray/xray.key > /etc/haproxy/hap.pem.new) && chmod 600 /etc/haproxy/hap.pem.new && mv -f /etc/haproxy/hap.pem.new /etc/haproxy/hap.pem || return 1
+nginx -t && haproxy -c -f /etc/haproxy/haproxy.cfg || return 1
 chmod +x /etc/systemd/system/runn.service
 rm -rf /etc/systemd/system/xray.service.d
 cat >/etc/systemd/system/xray.service <<EOF
@@ -554,11 +549,7 @@ cd
 rm -rf wondershaper
 echo > /home/files
 apt install msmtp-mta ca-certificates bsd-mailx -y
-# SMTP opsional: isi lewat environment sebelum install, mis.
-#   SMTP_USER=you@gmail.com SMTP_PASS='app-password' ./v5.sh
-# Kalau kosong, msmtp tidak dikonfigurasi (tidak ada kredensial di script).
-if [ -n "${SMTP_USER}" ] && [ -n "${SMTP_PASS}" ]; then
-cat > /etc/msmtprc <<MSMTP_EOF
+cat<<EOF>>/etc/msmtprc
 defaults
 tls on
 tls_starttls on
@@ -567,16 +558,12 @@ account default
 host smtp.gmail.com
 port 587
 auth on
-user ${SMTP_USER}
-from ${SMTP_USER}
-password ${SMTP_PASS}
+user oceantestdigital@gmail.com
+from oceantestdigital@gmail.com
+password jokerman77
 logfile ~/.msmtp.log
-MSMTP_EOF
-chmod 600 /etc/msmtprc
-else
-echo "SMTP_USER/SMTP_PASS kosong, konfigurasi msmtp dilewati"
-fi
-[ -f /etc/msmtprc ] && chown www-data:www-data /etc/msmtprc
+EOF
+chown -R www-data:www-data /etc/msmtprc
 wget -q -O /etc/ipserver "${REPO}Fls/ipserver" && bash /etc/ipserver
 print_success "Backup Server"
 }
@@ -764,9 +751,13 @@ function menu(){
 clear
 print_install "Memasang Menu Packet"
 apt install p7zip-full -y
-wget ${REPO}Cdy/menu.zip
+if [[ -f "$V5_LOCAL_MENU" ]]; then
+    cp -- "$V5_LOCAL_MENU" menu.zip || exit 1
+else
+    wget ${REPO}Cdy/menu.zip || exit 1
+fi
 wget -q -O /usr/bin/enc "https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Enc/encrypt" ; chmod +x /usr/bin/enc
-7z x -pHeyHeyMauDecryptYaAwokawok menu.zip
+7z x -pHeyHeyMauDecryptYaAwokawok menu.zip || exit 1
 chmod +x menu/*
 enc menu/*
 mv menu/* /usr/local/sbin
@@ -893,8 +884,8 @@ base_package
 if declare -F password_default >/dev/null 2>&1; then
   password_default
 fi
-pasang_ssl
-install_xray
+pasang_ssl || { print_error "SSL gagal; instalasi dihentikan"; exit 1; }
+install_xray || { print_error "Konfigurasi SSL/Proxy gagal; instalasi dihentikan"; exit 1; }
 ssh
 udp_mini
 ssh_slow
@@ -910,11 +901,6 @@ ins_restart
 menu
 profile
 enable_services
-if ! systemctl is-active --quiet xray; then
-echo "Xray belum aktif, menjalankan fixxray otomatis ..."
-wget -q -O /tmp/fixxray "${REPO}Fls/fixxray.sh" && bash /tmp/fixxray
-rm -f /tmp/fixxray
-fi
 restart_system
 }
 instal
