@@ -1,19 +1,22 @@
 ### INSTALL SCRIPT — TAHAP 4 (MODULAR)
 
-Ekstrak ZIP lengkap ke direktori tersendiri, masuk ke folder `v5-main`, lalu:
+Upload **isi** folder `v5-main` ke root repository `Dekdoo12/autoscript`, branch `main` (bukan file ZIP atau folder pembungkus). File `v5.sh`, `update.sh`, `Modules/`, `Cdy/` dan folder lain harus berada di root repo. Periksa dan bersihkan kunci/kredensial bawaan sebelum publish; lihat `TAHAP-4.md`.
 
 ```bash
-chmod +x v5.sh
-bash v5.sh
+apt update -y && apt install -y wget curl jq at screen && wget -q -O v5.sh https://raw.githubusercontent.com/Dekdoo12/autoscript/main/v5.sh && chmod +x v5.sh && screen -S install ./v5.sh
 ```
 
-**Hanya untuk VPS baru/testing.** Installer lama menginisialisasi ulang database akun; jangan menjalankan `v5.sh` di VPS yang sudah berisi pelanggan. Branding dan endpoint repo asli tetap dipertahankan. Instalasi membutuhkan akses internet dan dependensi upstream.
+**Hanya untuk VPS baru/testing.** Installer otomatis mengunduh paket lengkap dari GitHub; tidak perlu mengekstrak ZIP manual di VPS. Installer lama menginisialisasi ulang database akun; jangan menjalankan `v5.sh` di VPS yang sudah berisi pelanggan. Branding dan endpoint repo asli tetap dipertahankan. Instalasi membutuhkan akses internet dan dependensi upstream.
 
 Profil default: SSH + Xray (VMess, VLESS, Trojan). OpenVPN, NoobzVPN, SlowDNS, UDP Custom, UDP Mini, Shadowsocks, bot panel Telegram, dan API SellVPN tidak diaktifkan otomatis. Pilih menu utama **13 — OPTIONAL SERVICE MANAGER** atau ketik `service-manager`. Untuk melihat status: `service-manager list`.
 
 ### PERINTAH UPDATE
 
-Untuk VPS yang sudah menggunakan paket tahap 4, gunakan menu 8 (paket lokal) atau `bash /opt/kizaru-modules/update.sh`. Untuk migrasi dari versi lama, gunakan `bash update.sh` dari folder ZIP lengkap setelah backup dan pengujian. Update tidak mematikan modul lama secara otomatis. Jangan gunakan URL installer/update standalone lama untuk versi modular karena dapat mengambil kode original.
+```bash
+wget -q -O update.sh https://raw.githubusercontent.com/Dekdoo12/autoscript/main/update.sh && chmod +x update.sh && ./update.sh
+```
+
+Updater otomatis mengambil paket terbaru dari GitHub, termasuk migrasi pertama dari versi lama. Pada tahap 4, menu 8 juga menjalankan updater yang mengambil paket terbaru. Backup/snapshot dan uji di VPS testing terlebih dahulu. Update tidak mematikan modul lama secara otomatis. Pemanggilan langsung dari checkout repository lengkap tetap mendukung pengujian lokal tanpa mengambil arsip baru.
 
 Baca `TAHAP-4.md` sebelum instalasi atau migrasi. Paket ini merupakan build pengujian, bukan rilis produksi terverifikasi.
 

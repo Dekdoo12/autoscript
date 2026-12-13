@@ -25,3 +25,20 @@ nginx: the configuration file /tmp/tmp.k5vFot9Dep/nginx.conf syntax is ok
 nginx: configuration file /tmp/tmp.k5vFot9Dep/nginx.conf test is successful
 
 Bash syntax: 8 shell files and 29 changed menu scripts checked, all passed.
+
+GITHUB BOOTSTRAP CORRECTION (mock, no network or VPS):
+test_incomplete_package_stops (__main__.BootstrapTests.test_incomplete_package_stops) ... ok
+test_install_failed_download_stops (__main__.BootstrapTests.test_install_failed_download_stops) ... ok
+test_install_local_checkout (__main__.BootstrapTests.test_install_local_checkout) ... ok
+test_install_standalone (__main__.BootstrapTests.test_install_standalone) ... ok
+test_menu_cached_update_fetches (__main__.BootstrapTests.test_menu_cached_update_fetches) ... ok
+test_update_failed_download_stops (__main__.BootstrapTests.test_update_failed_download_stops) ... ok
+test_update_local_checkout (__main__.BootstrapTests.test_update_local_checkout) ... ok
+test_update_standalone (__main__.BootstrapTests.test_update_standalone) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.190s
+
+OK
+
+Bash syntax v5.sh/update.sh: PASS. Original modular unit tests rerun: 8/8 PASS.

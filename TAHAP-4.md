@@ -25,7 +25,7 @@ Aset dan installer tambahan tetap dalam ZIP (sebagian disalin sebagai cache di `
 ## Cara menggunakan
 
 1. Gunakan VPS Debian/Ubuntu x86_64 testing dengan akses konsol provider dan snapshot. Jangan jalankan `v5.sh` pada server pelanggan (installer asli menginisialisasi ulang akun).
-2. Ekstrak ZIP penuh ke folder tersendiri, masuk `v5-main`, jalankan `bash v5.sh` sebagai root. Jawab N pada pilihan layanan opsional untuk profil SSH + Xray saja. Instalasi masih memakai dependensi/upstream asli dan membutuhkan internet/domain/izin sebagaimana installer lama.
+2. Upload isi folder `v5-main` ke root repo `Dekdoo12/autoscript` branch `main`; jalankan perintah INSTALL di README sebagai root. Installer standalone mengunduh dan mengekstrak paket lengkap secara otomatis. Jawab N pada pilihan layanan opsional untuk profil SSH + Xray saja. Instalasi masih memakai dependensi/upstream asli dan membutuhkan internet/domain/izin sebagaimana installer lama.
 3. Setelah instalasi, jalankan `menu`, pilih 13, atau jalankan `service-manager`. Pilih modul, lalu instal/aktifkan atau nonaktifkan. Konfirmasi tambahan diberikan sebelum operasi berdampak pada koneksi atau menjalankan installer pihak ketiga. Contoh CLI:
 
 ```bash
@@ -35,21 +35,21 @@ service-manager enable udp-mini 1
 service-manager disable udp-mini
 ```
 
-4. Pada server lama, jangan reinstall. Uji `bash update.sh` dari ZIP penuh setelah snapshot; update menyalin menu tanpa menghapus seluruh `/usr/local/sbin`, mempertahankan service aktif, dan tidak memasang SlowDNS otomatis. Modul lama tidak otomatis dimatikan. Untuk migrasi SlowDNS, gunakan `service-manager disable slowdns` jika tidak dipakai; tindakan tersebut menghapus rule redirect asli dan baris terkait di rc.local. Jangan matikan modul yang masih digunakan pelanggan.
+4. Pada server lama, jangan reinstall. Uji perintah UPDATE di README setelah snapshot; updater standalone maupun menu 8 mengambil paket lengkap terbaru dari GitHub; update menyalin menu tanpa menghapus seluruh `/usr/local/sbin`, mempertahankan service aktif, dan tidak memasang SlowDNS otomatis. Modul lama tidak otomatis dimatikan. Untuk migrasi SlowDNS, gunakan `service-manager disable slowdns` jika tidak dipakai; tindakan tersebut menghapus rule redirect asli dan baris terkait di rc.local. Jangan matikan modul yang masih digunakan pelanggan.
 5. Menonaktifkan modul menghentikan dan menonaktifkan unit systemd tanpa menghapus database, akun, sertifikat, atau binary. **Uninstall/purge permanen sengaja belum diterapkan** karena beberapa modul menggunakan installer tertutup dan belum ada inventaris file lengkap. Jangan hapus direktori modul manual tanpa backup.
 6. Toggle SS mengubah konfigurasi dengan menjaga komentar penanda akun protokol lain. Bila ada akun SS, kredensial custom, atau database SS yang terdeteksi, penonaktifan ditolak agar data tidak hilang. Toggle SS dapat memutus semua koneksi Xray karena masih menggunakan restart core. Toggle OVPN WS dapat memutus koneksi WS karena restart proxy. Validasi konfigurasi dan rollback file untuk perubahan ini tersedia; bukan rollback seluruh installer upstream. Lakukan saat maintenance tanpa perubahan akun paralel.
 
 ## File yang diubah
 
 - `v5.sh`: profil minimal, penghapusan pemasangan otomatis modul opsional, pemisahan kuota dari UDP Mini, konfigurasi SS/OVPN OFF, tanpa rule SlowDNS bawaan, pemasangan manager lokal.
-- `update.sh`: paket lokal, menyalin menu tanpa menghapus direktori sbin, cek SlowDNS tanpa memasang, update kuota dari paket lokal.
+- `update.sh`: paket GitHub otomatis untuk standalone/menu 8, paket lokal untuk checkout lengkap, menyalin menu tanpa menghapus direktori sbin, cek SlowDNS tanpa memasang, update kuota dari paket lokal.
 - `Fls/limit.sh`: memakai file lokal jika tersedia; kuota SS tidak dijalankan jika inbound SS tidak ada. Algoritme dan interval worker lama tidak diubah.
 - `Vpn/openvpn`: membaca domain aktif dan menggunakan arsip lokal ketika dipasang setelah instalasi utama.
 - `Bot/kyt.sh`: akses data SlowDNS yang tidak wajib, memakai arsip bot lokal bila tersedia. Installer bot lama tetap memerlukan audit keamanan terpisah.
 - `Cdy/menu.zip`: 29 script menu diubah; folder dan password arsip asli dipertahankan. Daftar di bawah.
 - `Modules/service-manager` (baru): status aktual, enable/disable, installer terpisah, pilihan jumlah UDP Mini, konfirmasi, lock antaroperasi modul, aturan SlowDNS, validasi/rollback perubahan SS dan WS OVPN.
 - `Modules/config.py` (baru): perubahan konfigurasi Xray/Nginx/tun yang menjaga marker akun; penolakan jika perubahan berisiko kehilangan akun SS.
-- `Modules/deploy.sh` (baru): menyimpan aset modul lokal sehingga menu/update tidak menimpa paket dengan versi lama.
+- `Modules/deploy.sh` (baru): menyimpan aset modul lokal untuk pengelolaan service. Menu 8 memperbarui cache dari GitHub.
 - `Modules/account-status.sh` (baru): informasi modul pada output akun SSH di menu utama.
 - `Tests/test_modules.py` (baru): 8 uji lokal tanpa akses VPS produksi.
 - `README.md`, `TAHAP-4.md` (dokumentasi), `HASIL-TEST.txt` (hasil pemeriksaan).
@@ -73,3 +73,10 @@ Script di dalam `Cdy/menu.zip`: `menu`, `m-ftr`, `m-ssh`, `m-bot`, `m-ssr`, `sd`
 - Installer panel bot bawaan menghapus file status/lock dpkg dan melakukan operasi global apt. Jangan aktifkan panel produksi sebelum audit/perbaikan. Notifikasi instalasi/backup lama berbeda dari panel bot dan masih dapat mengirim data ke Telegram sesuai kode asli; terdapat referensi kredensial/password dan tujuan eksternal. Periksa dan hapus/rotasi kredensial yang tidak diperlukan serta verifikasi tujuan backup sebelum menjalankan installer. Jangan publikasikan ZIP tanpa memeriksa rahasia bawaan. Tidak ada rahasia baru yang dibuat.
 - Manager tidak mengubah binary tertutup atau semua kemungkinan unit/rule firewall yang dibuat pihak ketiga. Nonaktifkan modul dengan manager dan periksa `systemctl`, `ss -lntup`, serta firewall untuk memastikan tidak ada sisa. Uninstall permanen tidak tersedia. Integrasi bot/API penuh tetap termasuk tahap integrasi berikutnya.
 - Masalah polling kuota, restart SSH/Xray saat CRUD akun, sysctl, cron/reboot dan logging dari audit sebelumnya masih ada. Jangan menganggap tahap 4 telah mengoptimalkan semua 52 poin.
+
+## Koreksi distribusi GitHub (tahap 4)
+
+- `v5.sh` dan `update.sh` kembali mendukung unduhan satu file lewat raw.githubusercontent.com. Keduanya mengunduh arsip `main.tar.gz` secara otomatis bila tidak dijalankan dari checkout lengkap, memeriksa kelengkapan aset sebelum meneruskan, dan membersihkan folder sementara ketika proses berakhir normal.
+- Menu 8 yang sudah ada menjalankan updater cache `/opt/kizaru-modules/update.sh`; cache tidak berisi `v5.sh`, sehingga updater tersebut mengambil paket terbaru, bukan mengulang paket cache. Untuk migrasi pertama dari versi lama gunakan perintah UPDATE README.
+- URL GitHub tidak diuji live; pengujian bootstrap menggunakan arsip lokal dan wget mock, bukan installer asli atau VPS. Distribusi mengikuti branch `main` yang dapat berubah, bukan rilis dengan checksum/signature yang dipin.
+- Tidak mengubah service-manager, menu.zip, database, konfigurasi protokol, atau algoritme kuota pada koreksi ini.

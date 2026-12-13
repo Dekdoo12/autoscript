@@ -1,9 +1,34 @@
 #!/bin/bash
-# Stage 4: install from the complete repository, not a standalone legacy v5.sh.
+# Stage 4: GitHub entrypoint; standalone invocation fetches the complete release.
 V5_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-if [[ ! -f "$V5_ROOT/Modules/deploy.sh" ]]; then
-    echo "Ekstrak ZIP lengkap, lalu jalankan v5.sh dari folder repository." >&2
-    exit 1
+if [[ ! -f "$V5_ROOT/v5.sh" || ! -f "$V5_ROOT/update.sh" || ! -s "$V5_ROOT/Modules/deploy.sh" || ! -s "$V5_ROOT/Cdy/menu.zip" || ! -s "$V5_ROOT/Fls/limit.sh" ]]; then
+    (
+        set -e
+        umask 077
+        V5_FETCH_DIR=$(mktemp -d /tmp/kizaru-stage4.XXXXXXXX)
+        trap 'rm -rf -- "$V5_FETCH_DIR"' EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        V5_ARCHIVE_URL="https://github.com/Dekdoo12/autoscript/archive/refs/heads/main.tar.gz"
+        echo "Mengunduh paket lengkap KIZARU STORE VPN dari GitHub..."
+        if command -v wget >/dev/null 2>&1; then
+            wget --timeout=30 --tries=3 -q --show-progress -O "$V5_FETCH_DIR/source.tar.gz" "$V5_ARCHIVE_URL"
+        elif command -v curl >/dev/null 2>&1; then
+            curl -fL --connect-timeout 15 --max-time 300 --retry 2 -o "$V5_FETCH_DIR/source.tar.gz" "$V5_ARCHIVE_URL"
+        else
+            echo "wget atau curl diperlukan." >&2; exit 1
+        fi
+        mkdir "$V5_FETCH_DIR/source"
+        tar -xzf "$V5_FETCH_DIR/source.tar.gz" -C "$V5_FETCH_DIR/source" --strip-components=1 --no-same-owner --no-same-permissions
+        for f in v5.sh update.sh Modules/deploy.sh Modules/service-manager Modules/config.py Modules/account-status.sh Cdy/menu.zip Cfg/config.json Cfg/xray.conf Cfg/tun.conf Cfg/slowdns.sh Cfg/m-noobz Fls/limit.sh Fls/limit-ip Fls/vmess Fls/vless Fls/trojan Fls/shadowsocks Fls/udp-mini Fls/udp-mini-1.service Fls/udp-mini-2.service Fls/udp-mini-3.service Fls/limitvmess.service Fls/limitvless.service Fls/limittrojan.service Fls/limitshadowsocks.service Vpn/openvpn Vpn/vpn.zip Bot/kyt.sh Bot/bot.zip Bot/kyt.zip; do
+            if [[ ! -s "$V5_FETCH_DIR/source/$f" ]]; then
+                echo "Paket GitHub tidak lengkap: $f. Operasi dibatalkan." >&2; exit 1
+            fi
+        done
+        bash -n "$V5_FETCH_DIR/source/v5.sh"
+        bash "$V5_FETCH_DIR/source/v5.sh" "$@"
+    )
+    exit $?
 fi
 export DEBIAN_FRONTEND=noninteractive
 echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6
