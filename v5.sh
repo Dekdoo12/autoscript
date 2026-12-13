@@ -1,4 +1,10 @@
 #!/bin/bash
+# Stage 4: install from the complete repository, not a standalone legacy v5.sh.
+V5_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if [[ ! -f "$V5_ROOT/Modules/deploy.sh" ]]; then
+    echo "Ekstrak ZIP lengkap, lalu jalankan v5.sh dari folder repository." >&2
+    exit 1
+fi
 export DEBIAN_FRONTEND=noninteractive
 echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6
 # Bootstrap package manager and basic dependencies
@@ -203,7 +209,7 @@ function base_package() {
 clear
 print_install "Menginstall Packet Yang Dibutuhkan"
 apt install at -y
-apt install zip p7zip-full openvpn speedtest-cli pwgen openssl socat cron bash-completion -y
+apt install zip p7zip-full speedtest-cli pwgen openssl socat cron bash-completion -y
 apt install figlet -y
 apt-get upgrade -y
 apt install ntpdate -y
@@ -220,7 +226,7 @@ apt-get -y install \
   gawk iptables iptables-persistent netfilter-persistent figlet ruby libxml-parser-perl \
   squid nmap screen curl jq bzip2 gzip coreutils rsyslog iftop htop zip unzip net-tools \
   sed gnupg bc apt-transport-https build-essential dirmngr libxml-parser-perl \
-  neofetch lsof openssl openvpn easy-rsa fail2ban tmux socat cron bash-completion \
+  neofetch lsof openssl fail2ban tmux socat cron bash-completion \
   ntpdate xz-utils gnupg2 dnsutils lsb-release chrony libnss3-dev libnspr4-dev pkg-config libpam0g-dev \
   libcap-ng-dev libcap-ng-utils libselinux1-dev libcurl4-openssl-dev flex bison make \
   libnss3-tools libevent-dev xl2tpd apt git speedtest-cli p7zip-full libjpeg-dev \
@@ -357,7 +363,8 @@ domainSock_dir="/run/xray";! [ -d $domainSock_dir ] && mkdir  $domainSock_dir
 chown www-data.www-data $domainSock_dir
 latest_version="$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases | grep tag_name | sed -E 's/.*"v(.*)".*/\1/' | head -n 1)"
 bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install -u www-data --version 1.8.24
-wget -O /etc/xray/config.json "${REPO}Cfg/config.json" >/dev/null 2>&1
+install -m 644 "$V5_ROOT/Cfg/config.json" /etc/xray/config.json || return 1
+python3 "$V5_ROOT/Modules/config.py" shadow /etc/xray/config.json off --template "$V5_ROOT/Cfg/config.json" || return 1
 wget -O /etc/systemd/system/runn.service "${REPO}Fls/runn.service" >/dev/null 2>&1
 domain=$(cat /etc/xray/domain)
 IPVS=$(cat /etc/xray/ipvps)
@@ -367,7 +374,9 @@ curl -s ipinfo.io/city >>/etc/xray/city
 curl -s ipinfo.io/org | cut -d " " -f 2-10 >>/etc/xray/isp
 print_install "Memasang Konfigurasi Packet"
 wget -O /etc/haproxy/haproxy.cfg "${REPO}Cfg/haproxy.cfg" >/dev/null 2>&1
-wget -O /etc/nginx/conf.d/xray.conf "${REPO}Cfg/xray.conf" >/dev/null 2>&1
+install -m 644 "$V5_ROOT/Cfg/xray.conf" /etc/nginx/conf.d/xray.conf || return 1
+python3 "$V5_ROOT/Modules/config.py" nginx-ss /etc/nginx/conf.d/xray.conf off || return 1
+python3 "$V5_ROOT/Modules/config.py" nginx-ovpn /etc/nginx/conf.d/xray.conf off || return 1
 sed -i "s/xxx/${domain}/g" /etc/haproxy/haproxy.cfg
 sed -i "s/xxx/${domain}/g" /etc/nginx/conf.d/xray.conf
 curl ${REPO}Cfg/nginx.conf > /etc/nginx/nginx.conf
@@ -448,38 +457,11 @@ ln -fs /usr/share/zoneinfo/Asia/Jakarta /etc/localtime
 sed -i 's/AcceptEnv/#AcceptEnv/g' /etc/ssh/sshd_config
 print_success "Password SSH"
 }
-function udp_mini(){
+function install_quota(){
 clear
-print_install "Memasang Service limit Quota"
-wget -q raw.githubusercontent.com/Dekdoo12/autoscript/main/Fls/limit.sh && chmod +x limit.sh && ./limit.sh
-mkdir -p /usr/local/kyt/
-wget -q -O /usr/local/kyt/udp-mini "${REPO}Fls/udp-mini"
-chmod +x /usr/local/kyt/udp-mini
-wget -q -O /etc/systemd/system/udp-mini-1.service "${REPO}Fls/udp-mini-1.service"
-wget -q -O /etc/systemd/system/udp-mini-2.service "${REPO}Fls/udp-mini-2.service"
-wget -q -O /etc/systemd/system/udp-mini-3.service "${REPO}Fls/udp-mini-3.service"
-systemctl disable udp-mini-1
-systemctl stop udp-mini-1
-systemctl enable udp-mini-1
-systemctl start udp-mini-1
-systemctl disable udp-mini-2
-systemctl stop udp-mini-2
-systemctl enable udp-mini-2
-systemctl start udp-mini-2
-systemctl disable udp-mini-3
-systemctl stop udp-mini-3
-systemctl enable udp-mini-3
-systemctl start udp-mini-3
+print_install "Memasang Service limit Quota (Xray Core)"
+bash "$V5_ROOT/Fls/limit.sh" || return 1
 print_success "files Quota Service"
-}
-function ssh_slow(){
-clear
-print_install "Memasang modul SlowDNS Server"
-wget -q -O /tmp/nameserver "${REPO}Cfg/slowdns.sh" >/dev/null 2>&1
-chmod +x /tmp/nameserver
-/tmp/nameserver
-clear
-print_success "SlowDNS"
 }
 clear
 function ins_SSHD(){
@@ -526,14 +508,6 @@ systemctl enable vnstat
 rm -f /root/vnstat-2.6.tar.gz
 rm -rf /root/vnstat-2.6
 print_success "Vnstat"
-}
-function ins_openvpn(){
-clear
-print_install "Menginstall OpenVPN"
-apt install openvpn -y
-wget ${REPO}Vpn/openvpn &&  chmod +x openvpn && ./openvpn
-/etc/init.d/openvpn restart
-print_success "OpenVPN"
 }
 function ins_backup(){
 clear
@@ -605,7 +579,8 @@ function ins_epro(){
 clear
 print_install "Menginstall ePro WebSocket Proxy"
 wget -O /usr/bin/ws "${REPO}Fls/ws" >/dev/null 2>&1
-wget -O /usr/bin/tun.conf "${REPO}Cfg/tun.conf" >/dev/null 2>&1
+install -m 644 "$V5_ROOT/Cfg/tun.conf" /usr/bin/tun.conf || return 1
+python3 "$V5_ROOT/Modules/config.py" tun /usr/bin/tun.conf off || return 1
 wget -O /etc/systemd/system/ws.service "${REPO}Fls/ws.service" >/dev/null 2>&1
 chmod +x /etc/systemd/system/ws.service
 chmod +x /usr/bin/ws
@@ -639,86 +614,11 @@ apt autoclean -y >/dev/null 2>&1
 # autoremove intentionally skipped during installation
 print_success "ePro WebSocket Proxy"
 
-clear
-print_install "Menginstall UDP-CUSTOM"
-cd
-rm -rf /root/udp
-mkdir -p /root/udp
-
-# change to time GMT+7
-echo "change to time GMT+7"
-ln -fs /usr/share/zoneinfo/Asia/Jakarta /etc/localtime
-
-# install udp-custom
-echo downloading udp-custom
-wget -q --show-progress --load-cookies /tmp/cookies.txt "https://docs.google.com/uc?export=download&confirm=$(wget --quiet --save-cookies /tmp/cookies.txt --keep-session-cookies --no-check-certificate 'https://docs.google.com/uc?export=download&id=1_VyhL5BILtoZZTW4rhnUiYzc4zHOsXQ8' -O- | sed -rn 's/.*confirm=([0-9A-Za-z_]+).*/\1\n/p')&id=1_VyhL5BILtoZZTW4rhnUiYzc4zHOsXQ8" -O /root/udp/udp-custom && rm -rf /tmp/cookies.txt
-chmod +x /root/udp/udp-custom
-
-echo downloading default config
-wget -q --show-progress --load-cookies /tmp/cookies.txt "https://docs.google.com/uc?export=download&confirm=$(wget --quiet --save-cookies /tmp/cookies.txt --keep-session-cookies --no-check-certificate 'https://docs.google.com/uc?export=download&id=1_XNXsufQXzcTUVVKQoBeX5Ig0J7GngGM' -O- | sed -rn 's/.*confirm=([0-9A-Za-z_]+).*/\1\n/p')&id=1_XNXsufQXzcTUVVKQoBeX5Ig0J7GngGM" -O /root/udp/config.json && rm -rf /tmp/cookies.txt
-chmod 644 /root/udp/config.json
-
-if [ -z "$1" ]; then
-cat <<EOF > /etc/systemd/system/udp-custom.service
-[Unit]
-Description=UDP Custom by ePro Dev. Team
-
-[Service]
-User=root
-Type=simple
-ExecStart=/root/udp/udp-custom server
-WorkingDirectory=/root/udp/
-Restart=always
-RestartSec=2s
-
-[Install]
-WantedBy=default.target
-EOF
-else
-cat <<EOF > /etc/systemd/system/udp-custom.service
-[Unit]
-Description=UDP Custom by ePro Dev. Team
-
-[Service]
-User=root
-Type=simple
-ExecStart=/root/udp/udp-custom server -exclude $1
-WorkingDirectory=/root/udp/
-Restart=always
-RestartSec=2s
-
-[Install]
-WantedBy=default.target
-EOF
-fi
-
-echo start service udp-custom
-systemctl start udp-custom &>/dev/null
-
-echo enable service udp-custom
-systemctl enable udp-custom &>/dev/null
-print_success "UDP-CUSTOM BY NEWBIE STORE VPN"
-clear
-print_install "MEMASANG NOOBZVPNS"
-cd
-apt install git -y
-git clone https://github.com/Ilham24022001/noobzvpn.git
-cd noobzvpn/
-chmod +x install.sh
-./install.sh
-
-echo start service noobzvpns
-systemctl start noobzvpns &>/dev/null
-
-echo enable service noobzvpns
-systemctl enable noobzvpns &>/dev/null
-print_success "NOOBZVPNS BY NEWBIE STORE"
 }
 function ins_restart(){
 clear
 print_install "Restarting  All Packet"
 /etc/init.d/nginx restart
-/etc/init.d/openvpn restart
 /etc/init.d/ssh restart
 /etc/init.d/dropbear restart
 /etc/init.d/fail2ban restart
@@ -731,14 +631,11 @@ systemctl enable --now nginx
 systemctl enable --now xray
 systemctl enable --now rc-local
 systemctl enable --now dropbear
-systemctl enable --now openvpn
 systemctl enable --now cron
 systemctl enable --now haproxy
 systemctl enable --now netfilter-persistent
 systemctl enable --now ws
 systemctl enable --now fail2ban
-systemctl enable --now udp-custom
-systemctl enable --now noobzvpns
 history -c
 echo "unset HISTFILE" >> /etc/profile
 cd
@@ -754,7 +651,7 @@ apt install p7zip-full -y
 if [[ -f "$V5_LOCAL_MENU" ]]; then
     cp -- "$V5_LOCAL_MENU" menu.zip || exit 1
 else
-    wget ${REPO}Cdy/menu.zip || exit 1
+    echo "Paket menu tahap 4 tidak ditemukan" >&2; return 1
 fi
 wget -q -O /usr/bin/enc "https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Enc/encrypt" ; chmod +x /usr/bin/enc
 7z x -pHeyHeyMauDecryptYaAwokawok menu.zip || exit 1
@@ -766,11 +663,8 @@ rm -rf menu.zip
 rm -rf /usr/local/sbin/*~
 rm -rf /usr/local/sbin/gz*
 rm -rf /usr/local/sbin/*.bak
-rm -rf /usr/local/sbin/m-noobz
-wget https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Cfg/m-noobz 
-cp m-noobz /usr/local/sbin
-rm m-noobz*
-chmod +x /usr/local/sbin/m-noobz
+install -m 755 "$V5_ROOT/Cfg/m-noobz" /usr/local/sbin/m-noobz || return 1
+bash "$V5_ROOT/Modules/deploy.sh" || return 1
 }
 function profile(){
 clear
@@ -844,8 +738,6 @@ echo "/bin/false" >>/etc/shells
 echo "/usr/sbin/nologin" >>/etc/shells
 cat >/etc/rc.local <<EOF
 #!/bin/bash
-iptables -I INPUT -p udp --dport 5300 -j ACCEPT
-iptables -t nat -I PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300
 systemctl restart netfilter-persistent
 exit 0
 EOF
@@ -887,20 +779,23 @@ fi
 pasang_ssl || { print_error "SSL gagal; instalasi dihentikan"; exit 1; }
 install_xray || { print_error "Konfigurasi SSL/Proxy gagal; instalasi dihentikan"; exit 1; }
 ssh
-udp_mini
-ssh_slow
+install_quota || { print_error "Pemasangan kuota gagal"; exit 1; }
 ins_SSHD
 ins_dropbear
 ins_vnstat
-ins_openvpn
 ins_backup
 ins_swab
 ins_Fail2ban
-ins_epro
+ins_epro || { print_error "Konfigurasi WebSocket gagal"; exit 1; }
 ins_restart
-menu
+menu || { print_error "Pemasangan menu gagal"; exit 1; }
 profile
 enable_services
+echo "Profil default: SSH + Xray (VMess, VLESS, Trojan). Modul tambahan OFF."
+if [[ -t 0 ]]; then
+  read -r -p "Atur layanan opsional sekarang? [y/N]: " v5_optional
+  if [[ $v5_optional == y || $v5_optional == Y ]]; then service-manager; fi
+fi
 restart_system
 }
 instal

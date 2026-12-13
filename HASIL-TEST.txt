@@ -1,0 +1,27 @@
+test_nginx_routes (__main__.ConfigTests.test_nginx_routes) ... ok
+test_openvpn_ws (__main__.ConfigTests.test_openvpn_ws) ... ok
+test_preserve_existing_vmess_account (__main__.ConfigTests.test_preserve_existing_vmess_account) ... ok
+test_refuse_custom_ss_config (__main__.ConfigTests.test_refuse_custom_ss_config) ... ok
+test_refuse_remove_ss_accounts (__main__.ConfigTests.test_refuse_remove_ss_accounts) ... ok
+test_shadow_off (__main__.ConfigTests.test_shadow_off) ... ok
+test_shadow_roundtrip (__main__.ConfigTests.test_shadow_roundtrip) ... ok
+test_status_with_mock_systemctl (__main__.ConfigTests.test_status_with_mock_systemctl) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.078s
+
+OK
+
+NGINX ORIGINAL:
+2026/12/13 16:54:12 [warn] 1543#1543: the "listen ... http2" directive is deprecated, use the "http2" directive instead in /tmp/tmp.k5vFot9Dep/xray.conf:143
+2026/12/13 16:54:12 [warn] 1543#1543: the "listen ... http2" directive is deprecated, use the "http2" directive instead in /tmp/tmp.k5vFot9Dep/xray.conf:151
+nginx: the configuration file /tmp/tmp.k5vFot9Dep/nginx.conf syntax is ok
+nginx: configuration file /tmp/tmp.k5vFot9Dep/nginx.conf test is successful
+
+NGINX MODULAR OFF:
+2026/12/13 16:54:14 [warn] 1564#1564: the "listen ... http2" directive is deprecated, use the "http2" directive instead in /tmp/tmp.k5vFot9Dep/xray.conf:143
+2026/12/13 16:54:14 [warn] 1564#1564: the "listen ... http2" directive is deprecated, use the "http2" directive instead in /tmp/tmp.k5vFot9Dep/xray.conf:151
+nginx: the configuration file /tmp/tmp.k5vFot9Dep/nginx.conf syntax is ok
+nginx: configuration file /tmp/tmp.k5vFot9Dep/nginx.conf test is successful
+
+Bash syntax: 8 shell files and 29 changed menu scripts checked, all passed.

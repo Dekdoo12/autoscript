@@ -1,6 +1,6 @@
 #!/bin/bash
-NS=$( cat /etc/xray/dns )
-PUB=$( cat /etc/slowdns/server.pub )
+NS=$(cat /etc/xray/dns 2>/dev/null || echo OFF)
+PUB=$(cat /etc/slowdns/server.pub 2>/dev/null || echo OFF)
 domain=$(cat /etc/xray/domain)
 
 # Deteksi Sistem Operasi
@@ -24,13 +24,13 @@ apt update -y && apt upgrade -y
 apt install neofetch -y
 apt install -y python3 python3-pip git
 cd /usr/bin
-wget https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Bot/bot.zip
+if [[ -s /opt/kizaru-modules/Bot/bot.zip ]]; then cp /opt/kizaru-modules/Bot/bot.zip . || return 1; else wget https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Bot/bot.zip || return 1; fi
 unzip bot.zip
 mv bot/* /usr/bin
 chmod +x /usr/bin/*
 rm -rf bot.zip
 clear
-wget https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Bot/kyt.zip
+if [[ -s /opt/kizaru-modules/Bot/kyt.zip ]]; then cp /opt/kizaru-modules/Bot/kyt.zip . || return 1; else wget https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Bot/kyt.zip || return 1; fi
 unzip kyt.zip
 pip3 install -r kyt/requirements.txt
 }
@@ -52,12 +52,12 @@ rm bot.* >/dev/null
 rm *.session >/dev/null
     python3 -m venv kyt_env
     source kyt_env/bin/activate
-    wget https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Bot/bot.zip
+    if [[ -s /opt/kizaru-modules/Bot/bot.zip ]]; then cp /opt/kizaru-modules/Bot/bot.zip . || return 1; else wget https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Bot/bot.zip || return 1; fi
     unzip bot.zip
     mv bot/* /usr/bin
     chmod +x /usr/bin/*
     rm -rf bot.zip
-    wget https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Bot/kyt.zip
+    if [[ -s /opt/kizaru-modules/Bot/kyt.zip ]]; then cp /opt/kizaru-modules/Bot/kyt.zip . || return 1; else wget https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Bot/kyt.zip || return 1; fi
     unzip kyt.zip
     pip install --upgrade pip
     pip install -r kyt/requirements.txt

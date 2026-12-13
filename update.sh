@@ -1,7 +1,13 @@
 #!/bin/bash
 # UPDATE SCRIPT - versi verbose: tiap langkah tampil + lama waktunya
 REPO="https://raw.githubusercontent.com/Dekdoo12/autoscript/main"
-V5_LOCAL_MENU="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/Cdy/menu.zip"
+V5_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if [[ ! -f "$V5_ROOT/Modules/deploy.sh" ]]; then V5_ROOT=/opt/kizaru-modules; fi
+if [[ ! -f "$V5_ROOT/Modules/deploy.sh" ]]; then
+    echo 'Gunakan ZIP lengkap tahap 4 untuk update; versi standalone tidak didukung.' >&2
+    exit 1
+fi
+V5_LOCAL_MENU="$V5_ROOT/Cdy/menu.zip"
 PASS="HeyHeyMauDecryptYaAwokawok"
 WGET="wget --timeout=20 --tries=3 -q --show-progress"
 WORK="/tmp/upd"
@@ -42,7 +48,7 @@ unduh_menu() {
     if [[ -f "$V5_LOCAL_MENU" ]]; then
         cp -- "$V5_LOCAL_MENU" menu.zip || return 1
     else
-        $WGET -O menu.zip "$REPO/Cdy/menu.zip" || return 1
+        echo "Paket menu tahap 4 tidak ditemukan" >&2; return 1
     fi
     [[ -s menu.zip ]] || { echo "   menu.zip kosong"; return 1; }
     echo "   ukuran menu.zip: $(du -h menu.zip | cut -f1)"
@@ -59,29 +65,19 @@ ekstrak_menu() {
 pasang_menu() {
     cd "$WORK" || return 1
     chmod +x menu/*
-    rm -rf /usr/local/sbin && mkdir -p /usr/local/sbin
-    mv menu/* /usr/local/sbin/ || return 1
+    mkdir -p /usr/local/sbin || return 1
+    cp -a menu/* /usr/local/sbin/ || return 1
+    install -m 755 "$V5_ROOT/Cfg/m-noobz" /usr/local/sbin/m-noobz || return 1
+    bash "$V5_ROOT/Modules/deploy.sh" || return 1
     echo "   terpasang di /usr/local/sbin"
 }
 
 cek_slowdns() {
-    if [ -f "/etc/slowdns/install.sh" ] && [ -f "/etc/slowdns/slowdns.env" ]; then
-        echo "   SlowDNS sudah terpasang, dilewati"
-    else
-        echo "   SlowDNS belum terpasang, memasang (bagian ini bisa lama)..."
-        $WGET -O /tmp/nameserver "$REPO/Cfg/slowdns.sh" || return 1
-        chmod +x /tmp/nameserver
-        /tmp/nameserver
-    fi
+    echo "   Status SlowDNS: $(service-manager status slowdns 2>/dev/null || echo UNKNOWN); update tidak memasang atau menyalakan modul."
 }
 
 update_limit() {
-    $WGET -O /tmp/limit.sh "$REPO/Fls/limit.sh" || return 1
-    chmod +x /tmp/limit.sh
-    /tmp/limit.sh
-    local rc=$?
-    rm -f /tmp/limit.sh
-    return $rc
+    bash "$V5_ROOT/Fls/limit.sh"
 }
 
 netfilter-persistent >/dev/null 2>&1
@@ -99,7 +95,7 @@ if step "Unduh menu.zip" unduh_menu; then
 else
     echo -e "\033[1;31m   menu lama TIDAK diubah karena unduhan gagal\033[0m"
 fi
-step "Cek / pasang SlowDNS" cek_slowdns
+step "Cek status SlowDNS (tanpa instalasi)" cek_slowdns
 step "Perbarui daemon kuota & service limit" update_limit
 
 rm -rf "$WORK"
@@ -110,5 +106,4 @@ echo "  Total: $(( $(date +%s) - T_ALL ))s | Load sekarang: $(cut -d' ' -f1-3 /p
 echo -e "\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
 echo ""
 read -n 1 -s -r -p "Press [ Enter ] to back on menu"
-rm -f "$0"
 menu

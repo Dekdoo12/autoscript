@@ -2,13 +2,18 @@
 export DEBIAN_FRONTEND=noninteractive
 OS=`uname -m`;
 MYIP=$(wget -qO- ipinfo.io/ip);
-domain=$(cat /root/domain)
+domain=$(cat /etc/xray/domain 2>/dev/null || cat /root/domain)
+[[ -n "$domain" ]] || exit 1
 MYIP2="s/xxxxxxxxx/$domain/g";
 function ovpn_install() {
 rm -rf /etc/openvpn
 mkdir -p /etc/openvpn
-wget -O /etc/openvpn/vpn.zip "https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Vpn/vpn.zip" >/dev/null 2>&1
-unzip -d /etc/openvpn/ /etc/openvpn/vpn.zip
+if [[ -s /opt/kizaru-modules/Vpn/vpn.zip ]]; then
+    cp /opt/kizaru-modules/Vpn/vpn.zip /etc/openvpn/vpn.zip || return 1
+else
+    wget -O /etc/openvpn/vpn.zip "https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Vpn/vpn.zip" >/dev/null 2>&1 || return 1
+fi
+unzip -d /etc/openvpn/ /etc/openvpn/vpn.zip || return 1
 rm -f /etc/openvpn/vpn.zip
 chown -R root:root /etc/openvpn/server/easy-rsa/
 }
@@ -118,7 +123,7 @@ mySiteOvpn
 sed -i "s|IP-ADDRESSS|$(curl -sS ifconfig.me)|g" /var/www/html/index.html
 }
 function install_ovpn() {
-ovpn_install
+ovpn_install || return 1
 config_easy
 make_follow
 make_follow
