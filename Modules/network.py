@@ -63,7 +63,7 @@ def legacy_cleanup(text):
 
 def proxy_transform(text, kind):
     if kind == 'nginx.conf':
-        replacements={'client_header_buffer_size 8m;':'client_header_buffer_size 2k;',
+        replacements={'autoindex on;':'autoindex off;', 'client_header_buffer_size 8m;':'client_header_buffer_size 2k;',
           'large_client_header_buffers 8 8m;':'large_client_header_buffers 4 8k;',
           'fastcgi_buffer_size 8m;':'fastcgi_buffer_size 16k;',
           'fastcgi_buffers 8 8m;':'fastcgi_buffers 8 16k;',

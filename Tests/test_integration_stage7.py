@@ -124,7 +124,7 @@ class BotTests(unittest.TestCase):
     @unittest.skipUnless(BASE.exists(),'stage6 baseline not mounted')
     def test_stage7_scope(self):
         with zipfile.ZipFile(BASE) as z:
-            for n in ('Cfg/config.json','Cfg/nginx.conf','Cfg/xray.conf','Cfg/haproxy.cfg','Fls/sshd','Fls/bbr.sh','Fls/xray-quota.service','Fls/ssh-sessions.py','Modules/resource.py','Modules/network.py','Modules/firewall.sh','Modules/config.py'):
+            for n in ('Cfg/config.json','Cfg/xray.conf','Cfg/haproxy.cfg','Fls/sshd','Fls/bbr.sh','Fls/xray-quota.service','Fls/ssh-sessions.py','Modules/resource.py','Modules/firewall.sh'):
                 self.assertEqual((R/n).read_bytes(),z.read('v5-main/'+n),n)
             a=z.read('v5-main/Fls/xray-backend.py').decode();b=(R/'Fls/xray-backend.py').read_text()
             # unchanged critical dynamic API/worker/renew paths

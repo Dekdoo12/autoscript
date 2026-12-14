@@ -1,32 +1,46 @@
 #!/bin/bash
 export DEBIAN_FRONTEND=noninteractive
 OS=`uname -m`;
-MYIP=$(wget -4 -qO- ipinfo.io/ip);
+MYIP=$(curl -q -fsS --connect-timeout 5 --max-time 15 https://ipv4.icanhazip.com) || exit 1;
 domain=$(cat /etc/xray/domain 2>/dev/null || cat /root/domain)
-[[ -n "$domain" ]] || exit 1
+[[ $domain =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ && $domain != *..* ]] || exit 1
 MYIP2="s/xxxxxxxxx/$domain/g";
+# Generate a unique CA and server key per VPS. No shared repository private key.
+generate_pki() (
+    set -e
+    umask 077
+    cd "$1" || exit 1
+    openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 -subj '/CN=KIZARU OpenVPN CA' -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout ca.key -out ca.crt || exit 1
+    openssl req -new -newkey rsa:2048 -nodes -sha256 -subj '/CN=KIZARU OpenVPN Server' -keyout server.key -out server.csr || exit 1
+    printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature,keyEncipherment' 'extendedKeyUsage=serverAuth' > server.ext || exit 1
+    openssl x509 -req -sha256 -days 825 -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -extfile server.ext -out server.crt || exit 1
+    openssl verify -purpose sslserver -CAfile ca.crt server.crt || exit 1
+    rm -f server.csr server.ext
+    chmod 600 ca.key server.key
+    chmod 644 ca.crt server.crt
+)
 function ovpn_install() {
 (cd /opt/kizaru-modules && sha256sum --strict --quiet -c Security/SHA256SUMS) || return 1
 [[ -s /opt/kizaru-modules/Vpn/vpn.zip ]] || return 1
-rm -rf /etc/openvpn
-mkdir -p /etc/openvpn
-if [[ -s /opt/kizaru-modules/Vpn/vpn.zip ]]; then
-    cp /opt/kizaru-modules/Vpn/vpn.zip /etc/openvpn/vpn.zip || return 1
-else
-    return 1
+[[ ! -L /etc/openvpn && ! -L /etc/openvpn/server ]] || return 1
+# Never overwrite keys/configs on an existing installation, even partially configured.
+if [[ -d /etc/openvpn/server ]] && [[ -n $(find /etc/openvpn/server -mindepth 1 -print -quit) ]]; then
+    echo 'Data OpenVPN lama ditemukan; pulihkan/kelola manual.' >&2; return 1
 fi
-unzip -d /etc/openvpn/ /etc/openvpn/vpn.zip || return 1
-rm -f /etc/openvpn/vpn.zip
-chown -R root:root /etc/openvpn/server/easy-rsa/
+local stage
+stage=$(mktemp -d) || return 1
+if ! (unzip -q /opt/kizaru-modules/Vpn/vpn.zip -d "$stage" || exit 1; generate_pki "$stage/server" || exit 1; install -d -m 755 /etc/openvpn || exit 1; if [[ -d /etc/openvpn/server ]]; then rmdir /etc/openvpn/server || exit 1; fi; mv "$stage/server" /etc/openvpn/server); then
+    rm -rf -- "$stage"; return 1
+fi
+rm -rf -- "$stage"
 }
 function config_easy() {
 cd
 mkdir -p /usr/lib/openvpn/
-cp /usr/lib/x86_64-linux-gnu/openvpn/plugins/openvpn-plugin-auth-pam.so /usr/lib/openvpn/openvpn-plugin-auth-pam.so
+cp /usr/lib/x86_64-linux-gnu/openvpn/plugins/openvpn-plugin-auth-pam.so /usr/lib/openvpn/openvpn-plugin-auth-pam.so || return 1
 sed -i 's/#AUTOSTART="all"/AUTOSTART="all"/g' /etc/default/openvpn
-systemctl enable --now openvpn-server@server-tcp
-systemctl enable --now openvpn-server@server-udp
-/etc/init.d/openvpn restart
+systemctl enable --now openvpn-server@server-tcp || return 1
+systemctl enable --now openvpn-server@server-udp || return 1
 }
 function make_follow() {
 install -d -m 755 /etc/sysctl.d || return 1
@@ -108,8 +122,10 @@ echo '<ca>' >> /etc/openvpn/ws-ssl.ovpn
 cat /etc/openvpn/server/ca.crt >> /etc/openvpn/ws-ssl.ovpn
 echo '</ca>' >> /etc/openvpn/ws-ssl.ovpn
 cp /etc/openvpn/ws-ssl.ovpn /var/www/html/ws-ssl.ovpn
+echo '<ca>' >> /etc/openvpn/ssl.ovpn
+cat /etc/openvpn/server/ca.crt >> /etc/openvpn/ssl.ovpn
 echo '</ca>' >> /etc/openvpn/ssl.ovpn
-cp /etc/openvpn/ws-ssl.ovpn /var/www/html/ssl.ovpn
+cp /etc/openvpn/ssl.ovpn /var/www/html/ssl.ovpn
 cd /var/www/html/
 zip Kyt-Project.zip tcp.ovpn udp.ovpn ssl.ovpn ws-ssl.ovpn > /dev/null 2>&1
 cd
@@ -125,15 +141,13 @@ cat <<'mySiteOvpn' > /var/www/html/index.html
 <li class="list-group-item justify-content-between align-items-center" style="margin-bottom:1em;"><p> ALL.zip <span class="badge light-blue darken-4">Android/iOS/PC/Modem</span><br /><small></small></p><a class="btn btn-outline-success waves-effect btn-sm" href="https://IP-ADDRESSS:81/Kyt-Project.zip" style="float:right;"><i class="fa fa-download"></i> Download</a></li>
 </ul></div></div></div></div></body></html>
 mySiteOvpn
-sed -i "s|IP-ADDRESSS|$(curl -sS ifconfig.me)|g" /var/www/html/index.html
+sed -i "s|IP-ADDRESSS|$MYIP|g" /var/www/html/index.html
 }
 function install_ovpn() {
 ovpn_install || return 1
-config_easy
+config_easy || return 1
 make_follow || return 1
-cert_ovpn
-systemctl enable openvpn
-systemctl start openvpn
-/etc/init.d/openvpn restart
+cert_ovpn || return 1
+echo "OpenVPN: periksa NAT/routing 10.6.0.0/24 dan 10.7.0.0/24 di firewall administrator."
 }
 install_ovpn

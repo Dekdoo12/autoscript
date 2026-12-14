@@ -23,6 +23,25 @@ PROTO = {v:k for k,v in MARK.items()}
 USER = re.compile(r'[A-Za-z0-9_@-][A-Za-z0-9._@-]{0,127}\Z')
 ROW = re.compile(r'^(###|#&|#!#|#!) (\S+) (\d{4}-\d{2}-\d{2})\s*$')
 XRAY = '/usr/local/bin/xray'
+STOCK_DUMMY = '1d1c1d94-6987-4658-a4dc-8821a30fe7e0'
+
+def rotate_stock_anchors(text):
+    import uuid
+    # Replace only known public placeholder lines directly before stock anchors.
+    # Managed accounts and custom anchor credentials are never modified.
+    candidate = str(uuid.uuid4())
+    lines = text.splitlines(keepends=True)
+    anchors = {a for group in ANCHORS.values() for a in group}
+    for i, line in enumerate(lines):
+        if line.strip() not in anchors: continue
+        for j in range(i-1,max(-1,i-5),-1):
+            if re.fullmatch(r'\s*"(?:id|password)"\s*:\s*"'+re.escape(STOCK_DUMMY)+r'"\s*,?\s*',lines[j]):
+                lines[j]=lines[j].replace(STOCK_DUMMY,candidate); break
+            if '{' in lines[j] or '}' in lines[j] or 'email' in lines[j]: break
+    result=''.join(lines)
+    if accounts(result)!=accounts(text): raise ValueError('Data akun berubah; rotasi ditolak')
+    parse_config(result)
+    return result
 
 
 def run(*args, timeout=20):
@@ -713,7 +732,7 @@ def notify(events):
 
 def main():
     a=argparse.ArgumentParser(); sub=a.add_subparsers(dest='cmd',required=True)
-    for name in ('daemon','once','expire','list','settings-status','dynamic-enable','dynamic-status','dynamic-disable','dynamic-check'): sub.add_parser(name)
+    for name in ('daemon','once','expire','list','settings-status','dynamic-enable','dynamic-status','dynamic-disable','dynamic-check','secure-template'): sub.add_parser(name)
     s=sub.add_parser('prepare-config'); s.add_argument('file',type=Path)
     s=sub.add_parser('checkpoint'); s.add_argument('--locked',action='store_true')
     s=sub.add_parser('settings'); s.add_argument('kind',choices=['quota','ip']); s.add_argument('value',choices=['on','off'])
@@ -728,7 +747,7 @@ def main():
     args=a.parse_args(); b=Backend()
     if os.geteuid()!=0: raise ValueError('Jalankan sebagai root')
     if args.cmd=='prepare-config':
-        b.require_dynamic(); atomic(args.file,prepare_dynamic(read(args.file))); return
+        b.require_dynamic(); atomic(args.file,prepare_dynamic(rotate_stock_anchors(read(args.file)))); return
     if args.cmd=='daemon':
         while True:
             try:
@@ -743,6 +762,10 @@ def main():
         if args.cmd=='once': events=b.check()
         elif args.cmd=='checkpoint': b.checkpoint(); return
         elif args.cmd=='settings-status': print(json.dumps(b.opts())); return
+        elif args.cmd=='secure-template':
+            old=b.config(); new=rotate_stock_anchors(old)
+            if new!=old: b.transaction(new,{},strict=True)
+            print('Kredensial contoh diputar jika ditemukan; akun terkelola tidak diubah.'); return
         elif args.cmd=='dynamic-status':
             if not b.opts().get('dynamic'): print('OFF — jalankan dynamic-enable saat maintenance'); return
             try: api_blocks_safe(b.config()); api_safe(parse_config(b.config())); b.require_dynamic(); print('ON (konfigurasi; RPC aktual diuji saat transaksi)')

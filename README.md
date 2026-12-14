@@ -1,4 +1,8 @@
-### INSTALL SCRIPT — TAHAP 1–7 REFINED (SECURITY + SSH + XRAY + MODULAR + NETWORK + RESOURCE + SELLVPN)
+### KIZARU STORE VPN — V5 OPTIMIZED RC1 (TAHAP 8)
+
+**Status: audit lokal selesai, belum stable/produksi.** Baca `TAHAP-8.md` dan `HASIL-TEST-TAHAP-8.txt` untuk temuan, batasan, dan langkah migrasi. API SellVPN refined di Google Drive ID `12JM5LGJi7vC_IV2lNK2aB1JIWrHzMPBy` tidak berubah; bot reseller eksternal tidak perlu diubah. Restore legacy langsung dan installer panel tak terverifikasi sengaja ditahan sampai prosedur aman diuji.
+
+### INSTALL SCRIPT
 
 Upload **isi** folder `v5-main` ke root repository `Dekdoo12/autoscript`, branch `main` (bukan file ZIP atau folder pembungkus). File `v5.sh`, `update.sh`, `Modules/`, `Cdy/` dan folder lain harus berada di root repo. Periksa dan bersihkan kunci/kredensial bawaan sebelum publish; lihat `TAHAP-4.md`.
 
@@ -33,7 +37,7 @@ Setelah instalasi baru atau update profil root standar, login SSH root tidak mem
 - Fix WS/ePro menggunakan binary repository yang sudah diverifikasi dari cache lokal, menyimpan konfigurasi custom, dan mencoba rollback jika repair gagal. Perbaikan eksplisit WS dapat memutus tunnel; tidak dijalankan otomatis pada update.
 - Penghentian sesi menggunakan pidfd (Python >=3.9 dan kernel Linux yang mendukung), tanpa fallback kill PID mentah. Instalasi baru mempertahankan port/password/key login lama dan mengaktifkan perlindungan Fail2ban untuk port SSH langsung; update VPS lama tidak mengganti sshd_config atau jail yang sedang dipakai.
 
-Lihat `TAHAP-2.md` untuk batasan, perubahan perilaku limit, uji VPS dan recovery. Tahap 7 dan 8 belum dikerjakan. Tetap build testing.
+Lihat `TAHAP-2.md` untuk batasan, perubahan perilaku limit, uji VPS dan recovery. Catatan historis tahap 2; lihat TAHAP-7-REFINED.md dan TAHAP-8.md untuk status terbaru. Tetap build testing.
 
 ### BACKEND XRAY — TAHAP 3 (BUILD TESTING)
 
@@ -127,7 +131,7 @@ Xray access/error log: logrotate terpisah diperiksa tiap jam pada menit 17, dail
 
 Backup otomatis lokal tersimpan di `/var/backups/kizaru/`, label `scheduled`, tujuh backup terjadwal lengkap terbaru setelah backup baru lolos verifikasi. Backup manual/update/rollback tidak dihapus otomatis. `kizaru-resource backup-run` memulai backup lokal; `kizaru-backup list`/`verify`/`extract` tetap tersedia. Disk guard bukan batas ukuran; jika disk terlalu penuh backup dilewati. ZIP legacy manual tetap kompatibel dengan `restore`, workspace baru `/var/backups/kizaru-legacy/` mode 700. Pengiriman Telegram otomatis **tidak aktif secara default**; untuk opt-in gunakan konfigurasi milik sendiri di `/etc/bot/backupbot.conf` root:root 0600 berisi `BOT_TOKEN=...` dan `CHAT_ID=...` (jangan publish kredensial), lalu `kizaru-resource backup-mode telegram`. Mode ini juga membuat backup lokal dan menggunakan legacy ZIP untuk Telegram. Kembali lokal: `kizaru-resource backup-mode local`. Backup manual legacy tetap memiliki mekanisme sumber bot lama; audit sebelum menggunakannya. Riwayat auto-backup bukan jaminan snapshot konsisten ketika akun sedang berubah; lakukan snapshot provider.
 
-vnStat dan chrony tetap aktif pada instalasi baru. Tidak ada kompilasi vnStat dari source atau sinkronisasi waktu paksa saat layanan chrony sudah berjalan; updater lama tidak mengubah database vnStat atau pengaturan waktu. Worker kuota tetap 60 detik, diberi bobot CPU/I/O rendah dan jeda restart 15 detik (tanpa hard CPU/RAM cap). Lihat `TAHAP-6.md` dan `HASIL-TEST-TAHAP-6.txt`. Tahap 7 telah diimplementasikan; tahap 8 belum dimulai.
+vnStat dan chrony tetap aktif pada instalasi baru. Tidak ada kompilasi vnStat dari source atau sinkronisasi waktu paksa saat layanan chrony sudah berjalan; updater lama tidak mengubah database vnStat atau pengaturan waktu. Worker kuota tetap 60 detik, diberi bobot CPU/I/O rendah dan jeda restart 15 detik (tanpa hard CPU/RAM cap). Lihat `TAHAP-6.md` dan `HASIL-TEST-TAHAP-6.txt`. Tahap 7 dan audit lokal tahap 8 telah diimplementasikan.
 
 ## Tahap 7 — integrasi menu, bot dan API lokal (build testing)
 
@@ -159,4 +163,4 @@ VPS baru: setelah install autoscript dan konfigurasi domain, jalankan `service-m
 
 `service-manager backups api` menampilkan backup API; `service-manager rollback api ID_BACKUP` memulihkan versi API dan unit yang dicadangkan (tidak menimpa database pelanggan). Rollback binary lama kembali memakai metode lama; jangan resume provisioning sampai kompatibilitas dan kondisi akun diperiksa. Health check startup menggunakan AUTH_KEY via header loopback. `systemctl status apisellvpn --no-pager` untuk cek service.
 
-Lihat `TAHAP-7-REFINED.md` dan `HASIL-TEST-TAHAP-7-REFINED.txt`. Belum ada pengujian Google Drive live, core Xray nyata, VPS produksi atau pembayaran. Tahap 8 belum dimulai.
+Lihat `TAHAP-7-REFINED.md` dan `HASIL-TEST-TAHAP-7-REFINED.txt`. Belum ada pengujian Google Drive live, core Xray nyata, VPS produksi atau pembayaran. Lihat TAHAP-8.md untuk audit lokal tahap 8.

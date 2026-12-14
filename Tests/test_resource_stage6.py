@@ -143,7 +143,7 @@ class ResourceTests(unittest.TestCase):
     @unittest.skipUnless(BASE.exists() and STAGE6.exists(),'stage5/stage6 baselines not mounted')
     def test_scope_menu_and_unchanged_network_accounts(self):
         with zipfile.ZipFile(BASE) as z,zipfile.ZipFile(STAGE6) as stage6:
-            for n in ('Cfg/config.json','Cfg/nginx.conf','Cfg/xray.conf','Cfg/haproxy.cfg','Fls/sshd','Fls/ws','Fls/ssh-sessions.py','Fls/bbr.sh','Modules/network.py','Modules/firewall.sh','Modules/config.py'):
+            for n in ('Cfg/config.json','Cfg/xray.conf','Cfg/haproxy.cfg','Fls/sshd','Fls/ws','Fls/ssh-sessions.py','Fls/bbr.sh','Modules/firewall.sh'):
                 self.assertEqual((R/n).read_bytes(),z.read('v5-main/'+n),n)
             oldx=z.read('v5-main/Fls/xray-backend.py').decode(); newx=stage6.read('v5-main/Fls/xray-backend.py').decode()
             # All dynamic API, quota transactions and account CRUD untouched apart from log scan.

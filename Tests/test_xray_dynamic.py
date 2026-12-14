@@ -89,7 +89,7 @@ class PlanTests(unittest.TestCase):
             finally:server.stop(0).wait()
     def test_repair_retains_runtime_and_lock(self):
         with zipfile.ZipFile(R/'Cdy/menu.zip') as z:s=z.read('menu/fixxray.sh',pwd=b'HeyHeyMauDecryptYaAwokawok').decode()
-        for needle in ('RuntimeDirectory=kizaru-xray-api','checkpoint --locked','kizaru-xray.lock','prepare-config'):
+        for needle in ('RuntimeDirectory=kizaru-xray-api','checkpoint --locked','kizaru-xray.lock','kizaru_fetch xray-release','pulihkan backup akun'):
             self.assertIn(needle,s)
 
 class TransactionTests(unittest.TestCase):

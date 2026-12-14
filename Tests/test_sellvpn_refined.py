@@ -121,7 +121,7 @@ class ArchiveTests(unittest.TestCase):
         baseline=Path('/mnt/data/autoscript-stage1-refined-stage2-stage3-refined-stage4-stage5-stage6-stage7-github.zip')
         if not baseline.is_file():self.skipTest('Baseline not mounted')
         with zipfile.ZipFile(baseline) as z:
-            for n in ('Cdy/menu.zip','Bot/kyt.zip','Bot/bot.zip','Cfg/config.json','Cfg/nginx.conf','Cfg/haproxy.cfg','Fls/sshd','Fls/bbr.sh','Fls/xray-quota.service','Modules/network.py','Modules/resource.py'):
+            for n in ('Bot/kyt.zip','Cfg/config.json','Cfg/haproxy.cfg','Fls/sshd','Fls/bbr.sh','Fls/xray-quota.service','Modules/resource.py'):
                 self.assertEqual((R/n).read_bytes(),z.read('v5-main/'+n),n)
         for n in ('v5.sh','update.sh'):
             self.assertIn('Dekdoo12/autoscript',(R/n).read_text())

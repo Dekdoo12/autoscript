@@ -38,6 +38,13 @@ def inbounds(text):
 
 def shadow(text, template, enabled):
     start, end, items = inbounds(text)
+    # Derive template anchor from the existing stock VMess anchor when rotated.
+    # Never change the managed client rows or custom inbound settings.
+    dummy = '1d1c1d94-6987-4658-a4dc-8821a30fe7e0'
+    vm = [obj for obj, raw in items if obj.get('protocol') == 'vmess']
+    seeds = [obj.get('settings', {}).get('clients', [{}])[0].get('id') for obj in vm if obj.get('settings', {}).get('clients') and not obj['settings']['clients'][0].get('email')]
+    if len(seeds)==2 and seeds[0]==seeds[1] and isinstance(seeds[0],str) and re.fullmatch(r'[a-fA-F0-9-]{36}',seeds[0]):
+        template=template.replace(dummy,seeds[0])
     ss = [item for item in items if item[0].get('protocol') == 'shadowsocks']
     dynamic = any(obj.get('tag')=='api' and obj.get('listen')=='/run/kizaru-xray-api/api.sock,0600' for obj,raw in items)
     def ss_tag(obj):

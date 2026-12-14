@@ -1,0 +1,211 @@
+Tahap 8 — audit lokal RC1
+Baseline: 162 tests, OK; final: 175 tests, OK (13 baru, tanpa skip).
+Google Drive live: curl exit 6, DNS tidak dapat di-resolve. Xray/HAProxy nyata dan VPS belum diuji.
+Source shell lepas: 87/87; Python lepas: 25/26 Python 3 (Fls/ws.py legacy Python 2, tidak digunakan oleh profil default).
+Log unittest final:
+test_all_menu_bot_source_syntax (test_final_stage8.FinalAudit.test_all_menu_bot_source_syntax) ... ok
+test_anchor_rotation_unique_and_preserves_customer_rows (test_final_stage8.FinalAudit.test_anchor_rotation_unique_and_preserves_customer_rows) ... ok
+test_api_pair_and_bot_unchanged (test_final_stage8.FinalAudit.test_api_pair_and_bot_unchanged) ... ok
+test_legacy_zip_good_extract_only (test_final_stage8.FinalAudit.test_legacy_zip_good_extract_only) ... ok
+test_legacy_zip_rejects_unsafe_entries_before_extraction (test_final_stage8.FinalAudit.test_legacy_zip_rejects_unsafe_entries_before_extraction) ... ok
+test_menu_main_and_unaffected_features (test_final_stage8.FinalAudit.test_menu_main_and_unaffected_features) ... ok
+test_new_install_only_rotation_and_private_config (test_final_stage8.FinalAudit.test_new_install_only_rotation_and_private_config) ... ok
+test_nginx_no_directory_listing (test_final_stage8.FinalAudit.test_nginx_no_directory_listing) ... ok
+test_openvpn_archive_no_private_keys_or_logs (test_final_stage8.FinalAudit.test_openvpn_archive_no_private_keys_or_logs) ... ok
+test_public_configs_no_embedded_backup_credentials (test_final_stage8.FinalAudit.test_public_configs_no_embedded_backup_credentials) ... ok
+test_real_openssl_per_vps_pki (test_final_stage8.FinalAudit.test_real_openssl_per_vps_pki) ... ok
+test_restore_and_repairs_are_guarded (test_final_stage8.FinalAudit.test_restore_and_repairs_are_guarded) ... ok
+test_rotated_anchor_shadow_toggle_dynamic (test_final_stage8.FinalAudit.test_rotated_anchor_shadow_toggle_dynamic) ... ok
+test_incomplete_package_stops (test_github_bootstrap.BootstrapTests.test_incomplete_package_stops) ... ok
+test_install_failed_download_stops (test_github_bootstrap.BootstrapTests.test_install_failed_download_stops) ... ok
+test_install_local_checkout (test_github_bootstrap.BootstrapTests.test_install_local_checkout) ... ok
+test_install_standalone (test_github_bootstrap.BootstrapTests.test_install_standalone) ... ok
+test_menu_cached_update_fetches (test_github_bootstrap.BootstrapTests.test_menu_cached_update_fetches) ... ok
+test_tampered_package_stops (test_github_bootstrap.BootstrapTests.test_tampered_package_stops) ... ok
+test_traversal_archive_stops (test_github_bootstrap.BootstrapTests.test_traversal_archive_stops) ... ok
+test_update_failed_download_stops (test_github_bootstrap.BootstrapTests.test_update_failed_download_stops) ... ok
+test_update_local_checkout (test_github_bootstrap.BootstrapTests.test_update_local_checkout) ... ok
+test_update_standalone (test_github_bootstrap.BootstrapTests.test_update_standalone) ... ok
+test_account_add_renew_lock_unlock_delete_shared_dynamic (test_integration_stage7.AccountTests.test_account_add_renew_lock_unlock_delete_shared_dynamic) ... ok
+test_input_validation_and_license_failure (test_integration_stage7.AccountTests.test_input_validation_and_license_failure) ... ok
+test_legacy_fields (test_integration_stage7.AccountTests.test_legacy_fields) ... ok
+test_other_protocol_exports_and_legacy_order (test_integration_stage7.AccountTests.test_other_protocol_exports_and_legacy_order) ... ok
+test_rpc_failure_rolls_back_exports (test_integration_stage7.AccountTests.test_rpc_failure_rolls_back_exports) ... ok
+test_ssh_guard_and_trial_expiry_fingerprint (test_integration_stage7.AccountTests.test_ssh_guard_and_trial_expiry_fingerprint) ... ok
+test_trial_scheduler_failure_rolls_back (test_integration_stage7.AccountTests.test_trial_scheduler_failure_rolls_back) ... ok
+test_bot_sync_preserves_existing_admin_and_rollback (test_integration_stage7.BotTests.test_bot_sync_preserves_existing_admin_and_rollback) ... ok
+test_bridge_passes_literal_shell_metacharacters (test_integration_stage7.BotTests.test_bridge_passes_literal_shell_metacharacters) ... ok
+test_payload_verified_and_no_credentials_or_binary_overlay (test_integration_stage7.BotTests.test_payload_verified_and_no_credentials_or_binary_overlay) ... ok
+test_stage7_scope (test_integration_stage7.BotTests.test_stage7_scope) ... ok
+test_cache_ttl_and_exact_license (test_integration_stage7.CacheTests.test_cache_ttl_and_exact_license) ... ok
+test_license_expiry_and_ambiguity (test_integration_stage7.CacheTests.test_license_expiry_and_ambiguity) ... ok
+test_monitor_local_only (test_integration_stage7.CacheTests.test_monitor_local_only) ... ok
+test_negative_cache_no_stale_authorization (test_integration_stage7.CacheTests.test_negative_cache_no_stale_authorization) ... ok
+test_timeout_shell_wrapper (test_integration_stage7.CacheTests.test_timeout_shell_wrapper) ... ok
+test_nginx_routes (test_modules.ConfigTests.test_nginx_routes) ... ok
+test_openvpn_ws (test_modules.ConfigTests.test_openvpn_ws) ... ok
+test_preserve_existing_vmess_account (test_modules.ConfigTests.test_preserve_existing_vmess_account) ... ok
+test_refuse_custom_ss_config (test_modules.ConfigTests.test_refuse_custom_ss_config) ... ok
+test_refuse_remove_ss_accounts (test_modules.ConfigTests.test_refuse_remove_ss_accounts) ... ok
+test_shadow_off (test_modules.ConfigTests.test_shadow_off) ... ok
+test_shadow_roundtrip (test_modules.ConfigTests.test_shadow_roundtrip) ... ok
+test_status_with_mock_systemctl (test_modules.ConfigTests.test_status_with_mock_systemctl) ... ok
+test_cleanup_legacy_only (test_network_stage5.NetworkTests.test_cleanup_legacy_only) ... ok
+test_custom_override_preserved (test_network_stage5.NetworkTests.test_custom_override_preserved) ... ok
+test_custom_proxy_timeout_refused (test_network_stage5.NetworkTests.test_custom_proxy_timeout_refused) ... ok
+test_firewall_idempotent_and_managed (test_network_stage5.NetworkTests.test_firewall_idempotent_and_managed) ... ok
+test_kernel_supported_and_fallback (test_network_stage5.NetworkTests.test_kernel_supported_and_fallback) ... BBR belum tersedia; algoritma kernel dipertahankan.
+BBR belum tersedia; algoritma kernel dipertahankan.
+ok
+test_legacy_duplicates_retired (test_network_stage5.NetworkTests.test_legacy_duplicates_retired) ... ok
+test_nginx_real_syntax_all_profiles (test_network_stage5.NetworkTests.test_nginx_real_syntax_all_profiles) ... ok
+test_old_disabled_module_transform (test_network_stage5.NetworkTests.test_old_disabled_module_transform) ... ok
+test_other_custom_settings_retained (test_network_stage5.NetworkTests.test_other_custom_settings_retained) ... ok
+test_proxy_reload_active_only_and_recovery (test_network_stage5.NetworkTests.test_proxy_reload_active_only_and_recovery) ... ok
+test_reject_symlink_and_concurrent_edit (test_network_stage5.NetworkTests.test_reject_symlink_and_concurrent_edit) ... ok
+test_templates_match_transform_and_ports (test_network_stage5.NetworkTests.test_templates_match_transform_and_ports) ... ok
+test_transaction_reload_failure (test_network_stage5.NetworkTests.test_transaction_reload_failure) ... Backup: fixture
+Konfigurasi lama dipulihkan.
+ok
+test_transaction_success_and_noop (test_network_stage5.NetworkTests.test_transaction_success_and_noop) ... Backup: fixture
+ok
+test_transaction_validation_failure (test_network_stage5.NetworkTests.test_transaction_validation_failure) ... Tidak ada perubahan konfigurasi.
+Backup: fixture
+Konfigurasi lama dipulihkan.
+ok
+test_unchanged_account_api_and_menu (test_network_stage5.NetworkTests.test_unchanged_account_api_and_menu) ... ok
+test_backup_disk_guard_skips (test_resource_stage6.ResourceTests.test_backup_disk_guard_skips) ... ok
+test_backup_not_pruned_when_verification_fails (test_resource_stage6.ResourceTests.test_backup_not_pruned_when_verification_fails) ... ok
+test_bounded_log_reader_and_symlinks (test_resource_stage6.ResourceTests.test_bounded_log_reader_and_symlinks) ... ok
+test_custom_cron_and_custom_shell_preserved (test_resource_stage6.ResourceTests.test_custom_cron_and_custom_shell_preserved) ... ok
+test_disabled_backup_and_expiry_not_recreated_on_update (test_resource_stage6.ResourceTests.test_disabled_backup_and_expiry_not_recreated_on_update) ... ok
+test_distro_rotation_duplicate_protection (test_resource_stage6.ResourceTests.test_distro_rotation_duplicate_protection) ... ok
+test_existing_swap_skip_before_fstab (test_resource_stage6.ResourceTests.test_existing_swap_skip_before_fstab) ... ok
+test_file_transaction_rolls_back_and_backup_failure (test_resource_stage6.ResourceTests.test_file_transaction_rolls_back_and_backup_failure) ... ok
+test_fresh_no_default_reboot_or_truncate (test_resource_stage6.ResourceTests.test_fresh_no_default_reboot_or_truncate) ... ok
+test_installer_and_update_integration (test_resource_stage6.ResourceTests.test_installer_and_update_integration) ... ok
+test_limit_ip_across_rotation_and_stale_log (test_resource_stage6.ResourceTests.test_limit_ip_across_rotation_and_stale_log) ... ok
+test_memory_cleanup_only_legacy (test_resource_stage6.ResourceTests.test_memory_cleanup_only_legacy) ... ok
+test_menu_schedule_off_disables_both_jobs (test_resource_stage6.ResourceTests.test_menu_schedule_off_disables_both_jobs) ... ok
+test_migrate_stock_and_keep_selected_schedules (test_resource_stage6.ResourceTests.test_migrate_stock_and_keep_selected_schedules) ... ok
+test_never_overwrite_existing_swapfile (test_resource_stage6.ResourceTests.test_never_overwrite_existing_swapfile) ... ok
+test_no_force_rewrite_custom_schedule (test_resource_stage6.ResourceTests.test_no_force_rewrite_custom_schedule) ... ok
+test_quota_service_priority_and_no_hard_limit (test_resource_stage6.ResourceTests.test_quota_service_priority_and_no_hard_limit) ... ok
+test_real_logrotate_copytruncate_preserves_open_fd (test_resource_stage6.ResourceTests.test_real_logrotate_copytruncate_preserves_open_fd) ... ok
+test_retention_only_completed_scheduled (test_resource_stage6.ResourceTests.test_retention_only_completed_scheduled) ... ok
+test_scope_menu_and_unchanged_network_accounts (test_resource_stage6.ResourceTests.test_scope_menu_and_unchanged_network_accounts) ... ok
+test_swap_size_based_on_ram_and_disk (test_resource_stage6.ResourceTests.test_swap_size_based_on_ram_and_disk) ... ok
+test_swap_success_and_failure_keep_fstab (test_resource_stage6.ResourceTests.test_swap_success_and_failure_keep_fstab) ... ok
+test_backup_restore_and_integrity (test_security.SecurityTests.test_backup_restore_and_integrity) ... ok
+test_missing_pin_does_not_download (test_security.SecurityTests.test_missing_pin_does_not_download) ... ok
+test_release_manifest (test_security.SecurityTests.test_release_manifest) ... ok
+test_safe_archive_and_link_rejection (test_security.SecurityTests.test_safe_archive_and_link_rejection) ... ok
+test_update_rollback_service_sequence (test_security.SecurityTests.test_update_rollback_service_sequence) ... ok
+test_verified_download_and_mismatch (test_security.SecurityTests.test_verified_download_and_mismatch) ... ok
+test_backup_manifest_cannot_omit_payload (test_security_refined.RefinedTests.test_backup_manifest_cannot_omit_payload) ... ok
+test_duplicate_digest (test_security_refined.RefinedTests.test_duplicate_digest) ... ok
+test_failed_download_even_if_bytes_match (test_security_refined.RefinedTests.test_failed_download_even_if_bytes_match) ... ok
+test_geo_filename (test_security_refined.RefinedTests.test_geo_filename) ... ok
+test_git_failure_no_install (test_security_refined.RefinedTests.test_git_failure_no_install) ... ok
+test_invalid_pin_no_fallback (test_security_refined.RefinedTests.test_invalid_pin_no_fallback) ... ok
+test_unknown_source (test_security_refined.RefinedTests.test_unknown_source) ... ok
+test_xray_digest (test_security_refined.RefinedTests.test_xray_digest) ... ok
+test_bad_hash_and_health_failure_rollback (test_sellvpn_refined.ArchiveTests.test_bad_hash_and_health_failure_rollback) ... Rotasi Xray sudah dikelola sistem; tidak menambah rule duplikat. Pastikan kedua log access/error tercakup.
+fixture
+fixture
+fixture
+Backup API: 20261214T035802Z-lm0pfge9
+ok
+test_corrupt_backup_rejected_before_restore (test_sellvpn_refined.ArchiveTests.test_corrupt_backup_rejected_before_restore) ... ok
+test_install_and_explicit_rollback_preserve_state (test_sellvpn_refined.ArchiveTests.test_install_and_explicit_rollback_preserve_state) ... Backup API: 20261214T035802Z-1ia4icgz
+ok
+test_key_from_running_process_preserved (test_sellvpn_refined.ArchiveTests.test_key_from_running_process_preserved) ... ok
+test_scope_menu_and_git_commands_unchanged (test_sellvpn_refined.ArchiveTests.test_scope_menu_and_git_commands_unchanged) ... ok
+test_traversal_duplicate_and_symlink_rejected (test_sellvpn_refined.ArchiveTests.test_traversal_duplicate_and_symlink_rejected) ... /usr/lib/python3.13/zipfile/__init__.py:1642: UserWarning: Duplicate name: 'root/api.js'
+  return self._open_to_write(zinfo, force_zip64=force_zip64)
+ok
+test_actual_http_contract_mock_backend (test_sellvpn_refined.BridgeTests.test_actual_http_contract_mock_backend) ... ok
+test_all_protocols_create_json_and_suffix (test_sellvpn_refined.BridgeTests.test_all_protocols_create_json_and_suffix) ... ok
+test_bot_source_endpoints_and_schema (test_sellvpn_refined.BridgeTests.test_bot_source_endpoints_and_schema) ... ok
+test_create_requires_license_before_change (test_sellvpn_refined.BridgeTests.test_create_requires_license_before_change) ... ok
+test_invalid_parameters_and_limits (test_sellvpn_refined.BridgeTests.test_invalid_parameters_and_limits) ... ok
+test_lock_unlock_and_delete_locked_no_reactivation (test_sellvpn_refined.BridgeTests.test_lock_unlock_and_delete_locked_no_reactivation) ... ok
+test_renew_and_ip_preserve_fractional_usage (test_sellvpn_refined.BridgeTests.test_renew_and_ip_preserve_fractional_usage) ... ok
+test_rpc_failure_restores_db_and_export (test_sellvpn_refined.BridgeTests.test_rpc_failure_restores_db_and_export) ... ok
+test_ssh_adapter_preserves_managed_boundary_and_trial_limit (test_sellvpn_refined.BridgeTests.test_ssh_adapter_preserves_managed_boundary_and_trial_limit) ... ok
+test_trial_schedule_and_rollback (test_sellvpn_refined.BridgeTests.test_trial_schedule_and_rollback) ... ok
+test_cron_one_minute_preserves_entered_limit (test_ssh_stage2.IntegrationTests.test_cron_one_minute_preserves_entered_limit) ... ok
+test_menu_archive_syntax (test_ssh_stage2.IntegrationTests.test_menu_archive_syntax) ... ok
+test_stock_profiles_only (test_ssh_stage2.IntegrationTests.test_stock_profiles_only) ... ok
+test_unchanged_xray_and_ws_binary (test_ssh_stage2.IntegrationTests.test_unchanged_xray_and_ws_binary) ... ok
+test_update_does_not_reload_live_ssh_or_ws (test_ssh_stage2.IntegrationTests.test_update_does_not_reload_live_ssh_or_ws) ... ok
+test_wrappers_safe_and_arguments (test_ssh_stage2.IntegrationTests.test_wrappers_safe_and_arguments) ... ok
+test_ws_repair_simulated (test_ssh_stage2.IntegrationTests.test_ws_repair_simulated) ... ok
+test_ws_repair_verified_and_no_remote_fetch (test_ssh_stage2.IntegrationTests.test_ws_repair_verified_and_no_remote_fetch) ... ok
+test_auth_ipv4_ipv6 (test_ssh_stage2.SessionsTests.test_auth_ipv4_ipv6) ... ok
+test_candidates_dedup_and_admin_and_preauth (test_ssh_stage2.SessionsTests.test_candidates_dedup_and_admin_and_preauth) ... ok
+test_dropbear_root_requires_trusted_journal (test_ssh_stage2.SessionsTests.test_dropbear_root_requires_trusted_journal) ... ok
+test_empty_session_snapshot_no_logs (test_ssh_stage2.SessionsTests.test_empty_session_snapshot_no_logs) ... ok
+test_limit_validation (test_ssh_stage2.SessionsTests.test_limit_validation) ... ok
+test_managed_only (test_ssh_stage2.SessionsTests.test_managed_only) ... ok
+test_per_user_limits_and_global (test_ssh_stage2.SessionsTests.test_per_user_limits_and_global) ... Limit tidak valid untuk alice; sesi tidak ditindak.
+Limit tidak valid untuk bob; sesi tidak ditindak.
+ok
+test_pid_reuse_stale_log (test_ssh_stage2.SessionsTests.test_pid_reuse_stale_log) ... ok
+test_recheck_refuses_changed_process (test_ssh_stage2.SessionsTests.test_recheck_refuses_changed_process) ... ok
+test_terminate_only_session_and_child (test_ssh_stage2.SessionsTests.test_terminate_only_session_and_child) ... ok
+test_timestamps (test_ssh_stage2.SessionsTests.test_timestamps) ... ok
+test_no_arbitrary_or_ambiguous_changes (test_xray_dynamic.PlanTests.test_no_arbitrary_or_ambiguous_changes) ... ok
+test_private_endpoint_and_marker_preservation (test_xray_dynamic.PlanTests.test_private_endpoint_and_marker_preservation) ... ok
+test_public_and_custom_api_refused (test_xray_dynamic.PlanTests.test_public_and_custom_api_refused) ... ok
+test_real_grpc_transport_local_mock (test_xray_dynamic.PlanTests.test_real_grpc_transport_local_mock) ... ok
+test_repair_retains_runtime_and_lock (test_xray_dynamic.PlanTests.test_repair_retains_runtime_and_lock) ... ok
+test_ss_roundtrip_after_migration (test_xray_dynamic.PlanTests.test_ss_roundtrip_after_migration) ... ok
+test_wire_types_and_both_inbounds (test_xray_dynamic.PlanTests.test_wire_types_and_both_inbounds) ... ok
+test_add_lock_unlock_delete_no_restart (test_xray_dynamic.TransactionTests.test_add_lock_unlock_delete_no_restart) ... ok
+test_case_insensitive_duplicate_rejected (test_xray_dynamic.TransactionTests.test_case_insensitive_duplicate_rejected) ... ok
+test_generation_change_rolls_back (test_xray_dynamic.TransactionTests.test_generation_change_rolls_back) ... ok
+test_locked_expiry_terminates_old_sessions (test_xray_dynamic.TransactionTests.test_locked_expiry_terminates_old_sessions) ... ok
+test_migrate_old_config_once (test_xray_dynamic.TransactionTests.test_migrate_old_config_once) ... ok
+test_migration_failed_private_stats_restores_dropin (test_xray_dynamic.TransactionTests.test_migration_failed_private_stats_restores_dropin) ... ok
+test_partial_rpc_failure_rolls_back (test_xray_dynamic.TransactionTests.test_partial_rpc_failure_rolls_back) ... ok
+test_reuse_same_generation_forces_restart (test_xray_dynamic.TransactionTests.test_reuse_same_generation_forces_restart) ... Username memiliki counter/sesi generasi lama; restart tervalidasi diperlukan.
+ok
+test_strict_manual_removal (test_xray_dynamic.TransactionTests.test_strict_manual_removal) ... ok
+test_strict_quota_uses_restart (test_xray_dynamic.TransactionTests.test_strict_quota_uses_restart) ... API SellVPN aktif; port 5888 dan AUTH_KEY dipertahankan.
+Rollback API selesai; backup versi sebelumnya: 20261214T035802Z-yy3e4zqv
+Xray vmess/alice locked: QUOTA 20/10
+ok
+test_unlock_does_not_double_count (test_xray_dynamic.TransactionTests.test_unlock_does_not_double_count) ... ok
+test_add_duplicate_and_disabled_ss (test_xray_stage3.BackendTests.test_add_duplicate_and_disabled_ss) ... ok
+test_batch_counters_no_reset_no_double_count (test_xray_stage3.BackendTests.test_batch_counters_no_reset_no_double_count) ... ok
+test_batch_quota_lock_one_query_one_restart (test_xray_stage3.BackendTests.test_batch_quota_lock_one_query_one_restart) ... Xray vless/bob locked: QUOTA 25/10
+Xray vmess/alice locked: QUOTA 20/10
+ok
+test_custom_client_lock_refused (test_xray_stage3.BackendTests.test_custom_client_lock_refused) ... ok
+test_duplicate_email_is_not_charged (test_xray_stage3.BackendTests.test_duplicate_email_is_not_charged) ... Kuota ambigu (email sama lintas protokol): vless/alice
+Kuota ambigu (email sama lintas protokol): vmess/alice
+ok
+test_expire_batch_noop_and_exact_username (test_xray_stage3.BackendTests.test_expire_batch_noop_and_exact_username) ... ok
+test_expired_locked_cleanup_without_restart (test_xray_stage3.BackendTests.test_expired_locked_cleanup_without_restart) ... ok
+test_explicit_legacy_mirror_reset (test_xray_stage3.BackendTests.test_explicit_legacy_mirror_reset) ... ok
+test_generation_change (test_xray_stage3.BackendTests.test_generation_change) ... ok
+test_ip_parse_exact_ipv6_loopback_and_stale (test_xray_stage3.BackendTests.test_ip_parse_exact_ipv6_loopback_and_stale) ... ok
+test_marker_roundtrip_and_format (test_xray_stage3.BackendTests.test_marker_roundtrip_and_format) ... ok
+test_menu_delegates (test_xray_stage3.BackendTests.test_menu_delegates) ... ok
+test_mirror_write_failure_recovers (test_xray_stage3.BackendTests.test_mirror_write_failure_recovers) ... ok
+test_no_unnecessary_idle_api (test_xray_stage3.BackendTests.test_no_unnecessary_idle_api) ... ok
+test_renew_preserves_secret_usage_and_no_restart (test_xray_stage3.BackendTests.test_renew_preserves_secret_usage_and_no_restart) ... ok
+test_restart_failure_restores_config_and_metadata (test_xray_stage3.BackendTests.test_restart_failure_restores_config_and_metadata) ... ok
+test_set_limit_no_restart (test_xray_stage3.BackendTests.test_set_limit_no_restart) ... ok
+test_shadow_disabled_and_core_account_still_adds (test_xray_stage3.BackendTests.test_shadow_disabled_and_core_account_still_adds) ... ok
+test_stats_parser_refuses_invalid (test_xray_stage3.BackendTests.test_stats_parser_refuses_invalid) ... ok
+test_trial_stale_job_no_delete (test_xray_stage3.BackendTests.test_trial_stale_job_no_delete) ... ok
+test_unlock_preserves_usage (test_xray_stage3.BackendTests.test_unlock_preserves_usage) ... ok
+test_update_does_not_restart_core (test_xray_stage3.BackendTests.test_update_does_not_restart_core) ... ok
+test_validation_failure_does_not_mutate (test_xray_stage3.BackendTests.test_validation_failure_does_not_mutate) ... ok
+
+----------------------------------------------------------------------
+Ran 175 tests in 25.038s
+
+OK

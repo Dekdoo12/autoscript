@@ -32,7 +32,7 @@ with tarfile.open(sys.argv[1], 'r:gz') as t:
     if len(roots)!=1 or total>1024**3: raise SystemExit('Invalid archive size/root')
 PYSAFE
         tar -xzf "$V5_FETCH_DIR/source.tar.gz" -C "$V5_FETCH_DIR/source" --strip-components=1 --no-same-owner --no-same-permissions
-        for f in v5.sh update.sh Security/SHA256SUMS Security/verify.sh Security/upstream-auto.sh Security/acme.allowed_signers Security/upstream.sha256 Security/backup-manager Security/safe-archive.py Modules/network.py Modules/firewall.sh Modules/resource.py Modules/info.py Modules/net-client.sh Modules/account-api.py Modules/sellvpn-install.py Security/sellvpn-drive.conf Modules/account-templates.json Modules/bot-ssh.py Modules/bot-sync.py Cfg/nginx.conf Cfg/haproxy.cfg Fls/bbr.sh Modules/deploy.sh Modules/service-manager Modules/config.py Modules/account-status.sh Cdy/menu.zip Cfg/config.json Cfg/xray.conf Cfg/tun.conf Cfg/slowdns.sh Cfg/m-noobz Fls/ssh-sessions.py Fls/ssh-profile.py Fls/ssh-ws-repair Fls/ws Fls/ws.service Fls/limit.sh Fls/xray-backend.py Fls/xray-quota.service Fls/limit-ip Fls/vmess Fls/vless Fls/trojan Fls/shadowsocks Fls/udp-mini Fls/udp-mini-1.service Fls/udp-mini-2.service Fls/udp-mini-3.service Fls/limitvmess.service Fls/limitvless.service Fls/limittrojan.service Fls/limitshadowsocks.service Vpn/openvpn Vpn/vpn.zip Bot/kyt.sh Bot/bot.zip Bot/kyt.zip; do
+        for f in v5.sh update.sh Security/SHA256SUMS Security/verify.sh Security/upstream-auto.sh Security/acme.allowed_signers Security/upstream.sha256 Security/backup-manager Security/safe-archive.py Security/legacy-zip.py Modules/network.py Modules/firewall.sh Modules/resource.py Modules/info.py Modules/net-client.sh Modules/account-api.py Modules/sellvpn-install.py Security/sellvpn-drive.conf Modules/account-templates.json Modules/bot-ssh.py Modules/bot-sync.py Cfg/nginx.conf Cfg/haproxy.cfg Fls/bbr.sh Modules/deploy.sh Modules/service-manager Modules/config.py Modules/account-status.sh Cdy/menu.zip Cfg/config.json Cfg/xray.conf Cfg/tun.conf Cfg/slowdns.sh Cfg/m-noobz Fls/ssh-sessions.py Fls/ssh-profile.py Fls/ssh-ws-repair Fls/ws Fls/ws.service Fls/limit.sh Fls/xray-backend.py Fls/xray-quota.service Fls/limit-ip Fls/vmess Fls/vless Fls/trojan Fls/shadowsocks Fls/udp-mini Fls/udp-mini-1.service Fls/udp-mini-2.service Fls/udp-mini-3.service Fls/limitvmess.service Fls/limitvless.service Fls/limittrojan.service Fls/limitshadowsocks.service Vpn/openvpn Vpn/vpn.zip Bot/kyt.sh Bot/bot.zip Bot/kyt.zip; do
             if [[ ! -s "$V5_FETCH_DIR/source/$f" ]]; then
                 echo "Paket GitHub tidak lengkap: $f. Operasi dibatalkan." >&2; exit 1
             fi
@@ -54,7 +54,16 @@ source "$V5_ROOT/Security/verify.sh" || exit 1
 if [[ -s /etc/xray/config.json || -s /etc/ssh/.ssh.db || -s /etc/vmess/.vmess.db || -s /etc/vless/.vless.db || -s /etc/trojan/.trojan.db || -s /etc/shadowsocks/.shadowsocks.db ]]; then
     echo 'Instalasi lama terdeteksi. Gunakan update.sh; installer baru ditolak.' >&2; exit 1
 fi
+# Validate platform before any package changes or network downloads.
+[[ $(uname -m) == x86_64 ]] || { echo 'Hanya x86_64 didukung.' >&2; exit 1; }
+[[ -r /etc/os-release ]] || exit 1
+. /etc/os-release
+[[ $ID == debian || $ID == ubuntu ]] || { echo 'Distro tidak didukung.' >&2; exit 1; }
+python3 -c 'import sys; sys.exit(sys.version_info < (3,9))' || { echo 'Python 3.9+ diperlukan.' >&2; exit 1; }
 source "$V5_ROOT/Security/upstream-auto.sh" || exit 1
+# Initial command installs curl/python3; reject invalid license before modifying VPS.
+ipsaya=$(python3 "$V5_ROOT/Modules/info.py" ip) || exit 1
+python3 "$V5_ROOT/Modules/info.py" authorize || exit 1
 install_backup=$(bash "$V5_ROOT/Security/backup-manager" create preinstall) || { echo 'Backup awal gagal; instalasi dibatalkan.' >&2; exit 1; }
 echo "Backup konfigurasi awal: /var/backups/kizaru/$install_backup (bukan snapshot OS)."
 V5_PREFETCH=$(mktemp -d /tmp/kizaru-payloads.XXXXXXXX) || exit 1
@@ -97,13 +106,9 @@ NC='\e[0m'
 red='\e[1;31m'
 green='\e[0;32m'
 TIME=$(date '+%d %b %Y')
-ipsaya=$(python3 "$V5_ROOT/Modules/info.py" ip) || exit 1
-echo "$ipsaya" > /etc/bin/.ipvps
+install -d -m 755 /etc/bin || exit 1
+printf '%s\n' "$ipsaya" > /etc/bin/.ipvps || exit 1
 TIMES="10"
-# Parse only the two legacy assignment values; never eval a network response.
-KEY=$(sed -nE 's/^export KEY="?([A-Za-z0-9:_-]+)"?$/\1/p' "$V5_ROOT/Fls/botkey")
-CHATID=$(sed -nE 's/^export CHATID="?(-?[0-9]+)"?$/\1/p' "$V5_ROOT/Fls/botkey")
-URL="https://api.telegram.org/bot$KEY/sendMessage"
 clear
 export IP="$ipsaya"
 clear
@@ -253,13 +258,13 @@ echo iptables-persistent iptables-persistent/autosave_v6 boolean true | debconf-
 print_success "Directory Xray"
 if [[ $(cat /etc/os-release | grep -w ID | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/ID//g') == "ubuntu" ]]; then
 echo "Setup Dependencies $(cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g')"
-apt-get update
-apt-get install --no-install-recommends software-properties-common
-apt-get -y install haproxy
+apt-get update || return 1
+apt-get install -y --no-install-recommends software-properties-common || return 1
+apt-get -y install haproxy || return 1
 elif [[ $(cat /etc/os-release | grep -w ID | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/ID//g') == "debian" ]]; then
 echo "Setup Dependencies For OS Is $(cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g')"
-apt-get update
-apt-get -y install haproxy
+apt-get update || return 1
+apt-get -y install haproxy || return 1
 else
 echo -e " Your OS Is Not Supported ($(cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g') )"
 exit 1
@@ -302,7 +307,7 @@ apt-get -y install \
   libcap-ng-dev libcap-ng-utils libselinux1-dev libcurl4-openssl-dev flex bison make \
   libnss3-tools libevent-dev xl2tpd apt git speedtest-cli p7zip-full libjpeg-dev \
   zlib1g-dev python3-full python3-grpcio shc build-essential nodejs nginx php \
-  php-fpm php-cli php-mysql p7zip-full squid libcurl4-openssl-dev lsb-release 
+  php-fpm php-cli php-mysql p7zip-full squid libcurl4-openssl-dev lsb-release || return 1
 if ! bash "$V5_ROOT/Modules/firewall.sh" managed; then
     apt-get install -y iptables-persistent netfilter-persistent || return 1
 else
@@ -333,7 +338,8 @@ echo -e "   \e[1;36m_______________________________$NC"
 echo -e "   \e[1;32m      CHANGES DOMAIN $NC"
 echo -e "   \e[1;36m_______________________________$NC"
 echo -e ""
-read -p "   INPUT YOUR DOMAIN :   " host1
+read -r -p "   INPUT YOUR DOMAIN :   " host1
+[[ $host1 =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ && $host1 == *.* && $host1 != *..* ]] || { echo 'Domain tidak valid.' >&2; return 1; }
 echo "IP=${host1}" >> /var/lib/kyt/ipvps.conf
 echo $host1 > /etc/xray/domain
 echo $host1 > /root/domain
@@ -344,31 +350,14 @@ bash "$V5_ROOT/Fls/cf.sh" || return 1
 rm -f /root/cf.sh
 clear
 else
-print_install "Random Subdomain/Domain is Used"
-clear
+echo "Pilih domain sendiri (1) atau subdomain (2)." >&2
+return 1
 fi
 }
 clear
 restart_system() {
-USRSC="$username"
-EXPSC="$expx"
-TIMEZONE=$(printf '%(%H:%M:%S)T')
-TEXT="
-<code>────────────────────</code>
-<b> 🟢 NOTIFICATIONS INSTALL 🟢</b>
-<code>────────────────────</code>
-<code>user   : </code><code>$Username</code>
-<code>ID     : </code><code>$USRSC</code>
-<code>Domain : </code><code>$domain</code>
-<code>Date   : </code><code>$TIME</code>
-<code>Time   : </code><code>$TIMEZONE</code>
-<code>Ip vps : </code><code>$ipsaya</code>
-<code>Exp Sc : </code><code>$EXPSC</code>
-<code>────────────────────</code>
-<i>Automatic Notification from Github</i>
-"
-[[ -n "$KEY" && -n "$CHATID" ]] || return 0
-curl -s --max-time $TIMES -d "chat_id=$CHATID&disable_web_page_preview=1&text=$TEXT&parse_mode=html" $URL >/dev/null
+    # No external telemetry without explicit administrator consent.
+    return 0
 }
 clear
 function pasang_ssl() {
@@ -454,6 +443,7 @@ chmod 644 /usr/local/share/xray/geoip.dat
 install -m 644 "$V5_ROOT/Cfg/config.json" /etc/xray/config.json || return 1
 python3 "$V5_ROOT/Modules/config.py" shadow /etc/xray/config.json off --template "$V5_ROOT/Cfg/config.json" || return 1
 /usr/bin/python3 "$V5_ROOT/Fls/xray-backend.py" prepare-config /etc/xray/config.json || return 1
+chown root:www-data /etc/xray/config.json && chmod 640 /etc/xray/config.json || return 1
 kizaru_asset Fls/runn.service /etc/systemd/system/runn.service 644 || return 1
 domain=$(cat /etc/xray/domain)
 IPVS=$(cat /etc/xray/ipvps)
@@ -601,31 +591,17 @@ print_success "Vnstat"
 function ins_backup(){
 clear
 print_install "Memasang Backup Server"
-apt install rclone -y
-printf "q\n" | rclone config
-kizaru_asset Cfg/rclone.conf /root/.config/rclone/rclone.conf 600 || return 1
+apt-get install -y rclone || return 1
+# Never install repository-wide OAuth tokens. Configure local rclone only if needed.
+install -d -m 700 /root/.config/rclone || return 1
 local wswork
 wswork=$(mktemp -d) || return 1
 if ! (set -e; cp "$V5_PREFETCH/wondershaper" "$wswork/source.tar.gz" && mkdir "$wswork/src" && python3 "$V5_ROOT/Security/safe-archive.py" "$wswork/source.tar.gz" "$wswork/src" && cd "$wswork/src" && make install); then rm -rf "$wswork"; return 1; fi
 rm -rf "$wswork"
 echo > /home/files
 apt install msmtp-mta ca-certificates bsd-mailx -y
-cat<<EOF>>/etc/msmtprc
-defaults
-tls on
-tls_starttls on
-tls_trust_file /etc/ssl/certs/ca-certificates.crt
-account default
-host smtp.gmail.com
-port 587
-auth on
-user oceantestdigital@gmail.com
-from oceantestdigital@gmail.com
-password jokerman77
-logfile ~/.msmtp.log
-EOF
-chown -R www-data:www-data /etc/msmtprc
-kizaru_asset Fls/ipserver /etc/ipserver 700 && bash /etc/ipserver || return 1
+# SMTP remains optional; administrator configures their own /etc/msmtprc.
+# The old ipserver script overwrote firewall policy and redirected DNS even when OFF.
 print_success "Backup Server"
 }
 clear
@@ -695,21 +671,19 @@ print_success "ePro WebSocket Proxy"
 function ins_restart(){
 clear
 print_install "Restarting  All Packet"
-/etc/init.d/nginx restart
+/etc/init.d/nginx restart || return 1
 /etc/init.d/dropbear restart || return 1
 /etc/init.d/fail2ban restart || return 1
-systemctl restart haproxy
-systemctl daemon-reload
-systemctl enable --now nginx
-systemctl enable --now xray
-systemctl enable --now rc-local
-systemctl enable --now dropbear
-systemctl enable --now cron
-systemctl enable --now haproxy
-systemctl enable --now ws
-systemctl enable --now fail2ban
-history -c
-echo "unset HISTFILE" >> /etc/profile
+systemctl restart haproxy || return 1
+systemctl daemon-reload || return 1
+systemctl enable --now nginx || return 1
+systemctl enable --now xray || return 1
+systemctl enable --now rc-local || return 1
+systemctl enable --now dropbear || return 1
+systemctl enable --now cron || return 1
+systemctl enable --now haproxy || return 1
+systemctl enable --now ws || return 1
+systemctl enable --now fail2ban || return 1
 cd
 rm -f /root/openvpn
 rm -f /root/key.pem
@@ -719,25 +693,17 @@ print_success "All Packet"
 function menu(){
 clear
 print_install "Memasang Menu Packet"
-apt install p7zip-full -y
-if [[ -f "$V5_LOCAL_MENU" ]]; then
-    cp -- "$V5_LOCAL_MENU" menu.zip || exit 1
-else
-    echo "Paket menu tahap 4 tidak ditemukan" >&2; return 1
+apt-get install -y p7zip-full || return 1
+local menutmp f
+menutmp=$(mktemp -d) || return 1
+if ! (cd "$menutmp" || exit 1; 7z x -y -bd -pHeyHeyMauDecryptYaAwokawok "$V5_LOCAL_MENU" >/dev/null || exit 1; [[ -d menu && ! -L menu ]] || exit 1; if find menu -mindepth 1 -maxdepth 1 ! -type f | grep -q .; then exit 1; fi; for f in menu/*; do install -m 755 "$f" "/usr/local/sbin/${f##*/}" || exit 1; done); then
+    rm -rf -- "$menutmp"; return 1
 fi
-kizaru_asset Enc/encrypt /usr/bin/enc 755 || return 1
-7z x -pHeyHeyMauDecryptYaAwokawok menu.zip || exit 1
-chmod +x menu/*
-enc menu/*
-mv menu/* /usr/local/sbin
-rm -rf menu
-rm -rf menu.zip
-rm -rf /usr/local/sbin/*~
-rm -rf /usr/local/sbin/gz*
-rm -rf /usr/local/sbin/*.bak
+rm -rf -- "$menutmp"
 install -m 755 "$V5_ROOT/Cfg/m-noobz" /usr/local/sbin/m-noobz || return 1
 bash "$V5_ROOT/Modules/deploy.sh" || return 1
 }
+
 function profile(){
 clear
 cat >/root/.profile <<'EOF'
@@ -779,21 +745,22 @@ print_success "Menu Packet"
 function enable_services(){
 clear
 print_install "Enable Service"
-systemctl daemon-reload
-systemctl enable --now rc-local
-systemctl enable --now cron
-systemctl restart nginx
-systemctl restart xray
-systemctl restart haproxy
+systemctl daemon-reload || return 1
+systemctl enable --now rc-local || return 1
+systemctl enable --now cron || return 1
+systemctl restart nginx || return 1
+systemctl restart xray || return 1
+systemctl restart haproxy || return 1
+for unit in xray nginx haproxy ws dropbear xray-quota; do systemctl is-active --quiet "$unit" || return 1; done
 print_success "Enable Service"
 clear
 }
 function instal(){
 clear
-first_setup
-make_folder_xray
+first_setup || { print_error "Setup dependencies gagal"; exit 1; }
+make_folder_xray || exit 1
 pasang_domain || { print_error "pasang_domain gagal"; exit 1; }
-nginx_install
+nginx_install || { print_error "Nginx gagal"; exit 1; }
 base_package || { print_error "base_package gagal"; exit 1; }
 if declare -F password_default >/dev/null 2>&1; then
   password_default
@@ -809,10 +776,10 @@ ins_backup || { print_error "ins_backup gagal"; exit 1; }
 ins_swab || { print_error "ins_swab gagal"; exit 1; }
 ins_Fail2ban || { print_error "ins_Fail2ban gagal"; exit 1; }
 ins_epro || { print_error "Konfigurasi WebSocket gagal"; exit 1; }
-ins_restart
+ins_restart || { print_error "Service gagal"; exit 1; }
 menu || { print_error "Pemasangan menu gagal"; exit 1; }
 profile || { print_error "Konfigurasi resource gagal"; exit 1; }
-enable_services
+enable_services || { print_error "Service utama gagal"; exit 1; }
 /usr/local/sbin/kizaru-xray dynamic-check || { print_error "Endpoint API privat gagal; periksa status Xray"; exit 1; }
 echo "Profil default: SSH + Xray (VMess, VLESS, Trojan). Modul tambahan OFF."
 if [[ -t 0 ]]; then
@@ -823,7 +790,6 @@ restart_system
 }
 instal
 echo ""
-history -c
 rm -rf /root/menu
 rm -rf /root/domain
 secs_to_human "$(($(date +%s) - ${start}))"
