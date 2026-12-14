@@ -63,6 +63,8 @@ source "$V5_ROOT/Security/verify.sh" || exit 1
 [[ $EUID == 0 ]] || { echo 'Jalankan sebagai root.' >&2; exit 1; }
 # Never reinitialize existing accounts by rerunning the fresh installer.
 INSTALL_STATE=/var/lib/kizaru-install
+RESUME_XRAY=0
+if [[ ${1:-} == --resume-xray ]]; then RESUME_XRAY=1; fi
 install -d -m 700 "$INSTALL_STATE" || exit 1
 exec 9>"$INSTALL_STATE/lock"
 flock -n 9 || { echo 'Installer lain sedang berjalan.' >&2; exit 1; }
@@ -90,6 +92,11 @@ if [[ -s /etc/xray/config.json ]]; then
 elif systemctl is-active --quiet xray; then
     echo 'Xray aktif tanpa config yang dikenali; instalasi ditolak.' >&2; exit 1
 fi
+if ((RESUME_XRAY)); then
+    [[ -f "$INSTALL_STATE/in-progress" && -s "$INSTALL_STATE/config.sha256" && -s /etc/xray/config.json && ! -e /usr/local/sbin/menu ]] || { echo 'Resume ditolak: bukan instalasi parsial pada tahap Xray.' >&2; exit 1; }
+    cmp -s "$INSTALL_STATE/config.sha256" <(sha256sum /etc/xray/config.json) || exit 1
+    /usr/bin/python3 "$V5_ROOT/Modules/install-recovery.py" /etc/xray/config.json || exit 1
+fi
 source "$V5_ROOT/Security/upstream-auto.sh" || exit 1
 source "$V5_ROOT/Modules/xray-start.sh" || exit 1
 /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info < (3,9))' || { echo 'Python sistem 3.9+ diperlukan; gunakan Ubuntu 22.04 untuk testing.' >&2; exit 1; }
@@ -107,6 +114,7 @@ trap 'exit 143' TERM
 # Fetch signed/verified executable assets only when the relevant step needs them.
 export DEBIAN_FRONTEND=noninteractive
 # Bootstrap package manager and basic dependencies
+if (( ! RESUME_XRAY )); then
 dpkg --configure -a || exit 1
 apt-get -f install -y || exit 1
 apt-get update || exit 1
@@ -114,6 +122,7 @@ apt-get install -y ca-certificates wget curl jq at screen ruby logrotate git ope
 update-ca-certificates
 # Optional cosmetic package; installer must continue if unavailable
 apt-get install -y wondershaper lolcat >/dev/null 2>&1 || true
+fi
 
 Green="\e[92;1m"
 RED="\033[1;31m"
@@ -163,7 +172,9 @@ else
 echo -e "${OK} IP Address ( ${green}$IP${NC} )"
 fi
 echo ""
+if (( ! RESUME_XRAY )); then
 read -r -p "$( echo -e "Press ${GRAY}[ ${NC}${green}Enter${NC} ${GRAY}]${NC} For Starting Installation") " || { echo "Input terminal tidak tersedia." >&2; exit 1; }
+fi
 echo ""
 [[ -t 1 ]] && clear || true
 if [ "${EUID}" -ne 0 ]; then
@@ -410,6 +421,34 @@ function fetch_core_assets(){
         done
     fi
 }
+# Repair only a release-owned, account-free partial config. Preserve original bytes
+# in a private backup, and validate candidate as the Xray service user before use.
+kizaru_repair_private_api() {
+    local candidate backup
+    /usr/bin/python3 "$V5_ROOT/Modules/install-recovery.py" /etc/xray/config.json || return 1
+    candidate=$(mktemp /etc/xray/.api-repair.XXXXXXXX) || return 1
+    if ! (cp /etc/xray/config.json "$candidate" &&
+        /usr/bin/python3 "$V5_ROOT/Fls/xray-backend.py" prepare-config "$candidate" &&
+        chown root:www-data "$candidate" && chmod 640 "$candidate" &&
+        runuser -u www-data -- env XRAY_LOCATION_ASSET=/usr/local/share/xray /usr/local/bin/xray run -test -config "$candidate"); then
+        rm -f "$candidate"; return 1
+    fi
+    if cmp -s /etc/xray/config.json "$candidate"; then rm -f "$candidate"; return 0; fi
+    backup=$(mktemp -d /var/lib/kizaru-install/api-backup.XXXXXXXX) || { rm -f "$candidate"; return 1; }
+    cp -a /etc/xray/config.json "$backup/config.json" && cp -a "$INSTALL_STATE/config.sha256" "$backup/config.sha256" || { rm -f "$candidate"; return 1; }
+    mv -f "$candidate" /etc/xray/config.json && sha256sum /etc/xray/config.json > "$INSTALL_STATE/config.sha256" || return 1
+    echo "Konfigurasi API Unix diperbaiki; backup: $backup"
+}
+function resume_xray() {
+    local host
+    host=$(cat /etc/xray/domain) || return 1
+    [[ $host =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ && $host == *.* && $host != *..* ]] || return 1
+    kizaru_ssl_valid /etc/xray/xray.crt /etc/xray/xray.key "$host" || { echo 'SSL existing tidak valid; gunakan --recover-partial.' >&2; return 1; }
+    [[ -x /usr/local/bin/xray && -s /usr/local/share/xray/geoip.dat && -s /usr/local/share/xray/geosite.dat && -s /etc/systemd/system/xray.service && -s /etc/haproxy/hap.pem ]] || return 1
+    nginx -t && haproxy -c -f /etc/haproxy/haproxy.cfg || return 1
+    kizaru_repair_private_api && kizaru_xray_start || return 1
+    echo 'Resume Xray berhasil; lanjut dari SSH tanpa mengulang APT/SSL.'
+}
 function install_xray() {
 [[ -t 1 ]] && clear || true
 print_install "Core Xray 1.8.24"
@@ -434,6 +473,8 @@ if [[ ! -s /etc/xray/config.json ]]; then
         rm -f "$candidate"; return 1
     fi
     sha256sum /etc/xray/config.json > "$INSTALL_STATE/config.sha256" || return 1
+else
+    kizaru_repair_private_api || return 1
 fi
 kizaru_xray_paths && kizaru_xray_test || return 1
 kizaru_asset Fls/runn.service /etc/systemd/system/runn.service 644 || return 1
@@ -701,6 +742,10 @@ print_success "Enable Service"
 }
 function instal(){
 [[ -t 1 ]] && clear || true
+if ((RESUME_XRAY)); then
+    INSTALL_STEP=resume_xray; echo "=== $INSTALL_STEP ==="
+    resume_xray || { print_error "Resume Xray gagal; lihat log"; exit 1; }
+else
 INSTALL_STEP=first_setup; echo "=== $INSTALL_STEP ==="
 first_setup || { print_error "Setup dependencies gagal"; exit 1; }
 INSTALL_STEP=pasang_domain; echo "=== $INSTALL_STEP ==="
@@ -720,6 +765,7 @@ INSTALL_STEP=make_folder_xray; echo "=== $INSTALL_STEP ==="
 make_folder_xray || { print_error "Pembuatan database awal gagal"; exit 1; }
 INSTALL_STEP=install_xray; echo "=== $INSTALL_STEP ==="
 install_xray || { print_error "Xray/Proxy gagal; lihat hasil tes binary, config, dan journal di log"; exit 1; }
+fi
 INSTALL_STEP=ssh; echo "=== $INSTALL_STEP ==="
 ssh || { print_error "ssh gagal"; exit 1; }
 INSTALL_STEP=ins_SSHD; echo "=== $INSTALL_STEP ==="

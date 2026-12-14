@@ -115,7 +115,7 @@ class RecoveryTests(unittest.TestCase):
         prior=pathlib.Path('/mnt/data/autoscript-v5-rollback-stage1-stage7-stage2-6-testing.zip')
         if not prior.is_file(): self.skipTest('baseline not mounted')
         with zipfile.ZipFile(prior) as z:
-            for name in ['Cfg/config.json','Cfg/xray.conf','Cfg/haproxy.cfg','Cfg/nginx.conf','Cfg/tun.conf','Cfg/dropbear.conf','Fls/sshd','Fls/xray-backend.py','Bot/kyt.zip','Bot/bot.zip','Modules/service-manager']:
+            for name in ['Cfg/config.json','Cfg/xray.conf','Cfg/haproxy.cfg','Cfg/nginx.conf','Cfg/tun.conf','Cfg/dropbear.conf','Fls/sshd','Bot/kyt.zip','Bot/bot.zip','Modules/service-manager']:
                 self.assertEqual((R/name).read_bytes(),z.read('v5-main/'+name),name)
             with zipfile.ZipFile(io.BytesIO(z.read('v5-main/Cdy/menu.zip'))) as old,zipfile.ZipFile(R/'Cdy/menu.zip') as new:
                 self.assertEqual(set(old.namelist()),set(new.namelist()));pw=b'HeyHeyMauDecryptYaAwokawok'

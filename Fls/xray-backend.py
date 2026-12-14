@@ -88,7 +88,10 @@ def api_safe(config, tagged=True):
     private=e.get('listen')==SOCKET_LISTEN and 'port' not in e
     legacy=e.get('listen')=='127.0.0.1' and str(e.get('port'))=='10000'
     if not private and (tagged or not legacy): raise ValueError('HandlerService wajib melalui Unix socket privat')
-    if set(e)-{'listen','port','protocol','settings','tag'} or e['settings']!={'address':'127.0.0.1'}: raise ValueError('Endpoint API custom ditolak')
+    settings=e['settings']
+    allowed={'address':'127.0.0.1','network':'unix'} if private else {'address':'127.0.0.1'}
+    # Permit the exact broken pre-v1.3 private endpoint only during migration.
+    if set(e)-{'listen','port','protocol','settings','tag'} or (settings!=allowed and not (private and not tagged and settings=={'address':'127.0.0.1'})): raise ValueError('Endpoint API custom atau network Unix belum dimigrasi')
     if api.get('listen') or any(config.get(k) for k in ('inbound','inboundDetour','reverse')) or config.get('routing',{}).get('balancers') or any(i.get('tag')=='api' for i in config.get('outbounds',[])):
         raise ValueError('Konfigurasi API/routing custom ditolak')
     routes=[r for r in config.get('routing',{}).get('rules',[]) if r.get('outboundTag')=='api']
@@ -128,6 +131,13 @@ def prepare_dynamic(text):
         text,n=re.subn(pattern,lambda m:m['indent']+'"listen": "'+SOCKET_LISTEN+'",',text)
         if n!=1: raise ValueError('Format endpoint API custom')
         endpoint['listen']=SOCKET_LISTEN; endpoint.pop('port')
+    # Xray 1.8.24 defaults dokodemo-door to TCP; no Unix worker is created
+    # with a socket listen path unless settings.network explicitly includes unix.
+    if endpoint['settings'].get('network')!='unix':
+        pattern=r'("listen"\s*:\s*"'+re.escape(SOCKET_LISTEN)+r'"\s*,\s*"protocol"\s*:\s*"dokodemo-door"\s*,\s*"settings"\s*:\s*\{\s*"address"\s*:\s*"127\.0\.0\.1")'
+        text,n=re.subn(pattern,lambda m:m[0]+', "network": "unix"',text)
+        if n!=1: raise ValueError('Format settings API custom')
+        endpoint['settings']['network']='unix'
     # The original template has two api keys. The last one is effective; preserve
     # the text layout and ensure the effective services list includes HandlerService.
     if 'HandlerService' not in before['api']['services']:

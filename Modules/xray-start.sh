@@ -25,7 +25,7 @@ kizaru_xray_diagnostics() {
     # Do not print customer access logs.
 }
 kizaru_xray_ready() {
-    local n port ready ports
+    local n port ready ports reason="Xray tidak aktif"
     ports=$(/usr/bin/python3 -c 'import json,re; c=json.loads(re.sub(r"(?m)^\s*#[^\n]*", "", open("/etc/xray/config.json").read())); print(" ".join(str(i["port"]) for i in c["inbounds"] if str(i.get("port", "")) in {str(p) for p in range(10001,10009)}))') || return 1
     [[ -n "$ports" ]] || { echo "Tidak ada listener VPN standar yang dapat divalidasi." >&2; return 1; }
     echo "Memastikan listener dan endpoint Xray siap..."
@@ -33,19 +33,19 @@ kizaru_xray_ready() {
         if systemctl is-active --quiet xray; then
             ready=1
             for port in $ports; do
-                if ! ss -H -ltn "sport = :$port" | grep -q .; then ready=0; break; fi
+                if ! ss -H -ltn "sport = :$port" | grep -q .; then reason="Listener TCP $port belum tersedia"; ready=0; break; fi
             done
             if ((ready)); then
                 if grep -Fq '/run/kizaru-xray-api/api.sock,0600' /etc/xray/config.json; then
-                    [[ -S /run/kizaru-xray-api/api.sock ]] || { sleep 1; continue; }
-                    if ! /usr/local/bin/xray api statsquery --server=unix:///run/kizaru-xray-api/api.sock -pattern 'user>>>' -timeout 5 >/dev/null; then sleep 1; continue; fi
+                    [[ -S /run/kizaru-xray-api/api.sock ]] || { reason="Socket API Unix tidak terbentuk: /run/kizaru-xray-api/api.sock"; sleep 1; continue; }
+                    if ! /usr/local/bin/xray api statsquery --server=unix:///run/kizaru-xray-api/api.sock -pattern 'user>>>' -timeout 5 >/dev/null; then reason="StatsService tidak merespons melalui Unix socket"; sleep 1; continue; fi
                 fi
                 return 0
             fi
         fi
         sleep 1
     done
-    echo 'Xray tidak siap: periksa listener dan endpoint API.' >&2
+    echo "Xray tidak siap: $reason" >&2
     kizaru_xray_diagnostics
     return 1
 }

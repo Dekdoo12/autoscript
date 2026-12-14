@@ -22,6 +22,9 @@ def matches(path):
     if x.accounts(text): return False
     x.api_blocks_safe(text)
     cfg = x.parse_config(text)
+    x.api_safe(cfg, False)
+    # Normalize the known v1.2 missing Unix network before comparing.
+    cfg = x.parse_config(x.prepare_dynamic(text))
     x.api_safe(cfg)
     credentials = set()
     for inbound in cfg['inbounds']:
