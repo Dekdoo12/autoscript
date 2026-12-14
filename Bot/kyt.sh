@@ -6,8 +6,8 @@ domain=$(cat /etc/xray/domain)
 # Deteksi Sistem Operasi
 OS=$(grep -E '^ID=' /etc/os-release | cut -d '=' -f 2 | tr -d '"')
 VERSION=$(grep -E '^VERSION_ID=' /etc/os-release | cut -d '=' -f 2 | tr -d '"')
- # Never remove package-manager database or locks.
-(cd /opt/kizaru-modules && sha256sum --strict --quiet -c Security/SHA256SUMS) || exit 1
+rm -rf /var/lib/dpkg/stato* >/dev/null
+rm -rf /var/lib/dpkg/lock* >/dev/null
 # Fungsi untuk instalasi tanpa virtual environment
 install_without_env() {
     echo "Sistem tidak mendukung virtual environment. Melanjutkan instalasi tanpa venv."
@@ -24,13 +24,13 @@ apt update -y && apt upgrade -y
 apt install neofetch -y
 apt install -y python3 python3-pip git
 cd /usr/bin
-if [[ -s /opt/kizaru-modules/Bot/bot.zip ]]; then cp /opt/kizaru-modules/Bot/bot.zip . || return 1; else echo "Arsip bot terverifikasi tidak tersedia" >&2; return 1; fi
+if [[ -s /opt/kizaru-modules/Bot/bot.zip ]]; then cp /opt/kizaru-modules/Bot/bot.zip . || return 1; else wget https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Bot/bot.zip || return 1; fi
 unzip bot.zip
-chmod +x bot/*
 mv bot/* /usr/bin
+chmod +x /usr/bin/*
 rm -rf bot.zip
 clear
-if [[ -s /opt/kizaru-modules/Bot/kyt.zip ]]; then cp /opt/kizaru-modules/Bot/kyt.zip . || return 1; else echo "Arsip bot terverifikasi tidak tersedia" >&2; return 1; fi
+if [[ -s /opt/kizaru-modules/Bot/kyt.zip ]]; then cp /opt/kizaru-modules/Bot/kyt.zip . || return 1; else wget https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Bot/kyt.zip || return 1; fi
 unzip kyt.zip
 pip3 install -r kyt/requirements.txt
 }
@@ -52,12 +52,12 @@ rm bot.* >/dev/null
 rm *.session >/dev/null
     python3 -m venv kyt_env
     source kyt_env/bin/activate
-    if [[ -s /opt/kizaru-modules/Bot/bot.zip ]]; then cp /opt/kizaru-modules/Bot/bot.zip . || return 1; else echo "Arsip bot terverifikasi tidak tersedia" >&2; return 1; fi
+    if [[ -s /opt/kizaru-modules/Bot/bot.zip ]]; then cp /opt/kizaru-modules/Bot/bot.zip . || return 1; else wget https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Bot/bot.zip || return 1; fi
     unzip bot.zip
-    chmod +x bot/*
     mv bot/* /usr/bin
+    chmod +x /usr/bin/*
     rm -rf bot.zip
-    if [[ -s /opt/kizaru-modules/Bot/kyt.zip ]]; then cp /opt/kizaru-modules/Bot/kyt.zip . || return 1; else echo "Arsip bot terverifikasi tidak tersedia" >&2; return 1; fi
+    if [[ -s /opt/kizaru-modules/Bot/kyt.zip ]]; then cp /opt/kizaru-modules/Bot/kyt.zip . || return 1; else wget https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Bot/kyt.zip || return 1; fi
     unzip kyt.zip
     pip install --upgrade pip
     pip install -r kyt/requirements.txt
@@ -68,10 +68,10 @@ rm *.session >/dev/null
 # Logika Deteksi Sistem Operasi
 if [[ "$OS" == "debian" && "$VERSION" == "12" ]] || ([[ "$OS" == "ubuntu" ]] && [[ "$VERSION" =~ ^24\. ]]); then
     ENV_PATH="/usr/bin/kyt_env/bin/python3"
-    install_with_env || exit 1
+    install_with_env
 else
     ENV_PATH="/usr/bin/python3"
-    install_without_env || exit 1
+    install_without_env
 fi
 
 

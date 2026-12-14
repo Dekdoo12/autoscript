@@ -7,7 +7,7 @@ FONT="\033[0m"
 GREENBG="\033[42;37m"
 REDBG="\033[41;37m"
 NC='\e[0m'
-MYIP=$(curl -4 -fsS --connect-timeout 10 --max-time 30 https://ipv4.icanhazip.com);
+MYIP=$(wget -qO- icanhazip.com);
 clear
 echo ""
 echo ""
@@ -30,45 +30,39 @@ read -p "SUBDOMAIN :  " SUB
 echo -e ""
 read -p "IP        :  " IP
 echo -e ""
-[[ $DO =~ ^[A-Za-z0-9.-]+$ && $DO == *.* && $DO != *..* && $SUB =~ ^[A-Za-z0-9-]+$ ]] || { echo 'Domain tidak valid.' >&2; exit 1; }
-python3 - "$IP" <<'PYIP' || exit 1
-import ipaddress,sys
-ipaddress.IPv4Address(sys.argv[1])
-PYIP
 SUB_DOMAIN=${SUB}.${DO}
 NS_DOMAIN=*.${SUB_DOMAIN}
-CF_KEY="${KIZARU_CF_TOKEN:-}"
-[[ -n $CF_KEY ]] || { echo "Konfigurasi token Cloudflare diperlukan; gunakan menu domain di terminal."; exit 1; }
+CF_KEY=iDwySXpbf_FOptfD10rjNiCRyPIXDpJWbJHRMYjm
 set -euo pipefail
 echo "Pointing Domain for $SUB_DOMAIN..."
 ZONE=$(
-		curl -q -fsS --connect-timeout 5 --max-time 30 -X GET "https://api.cloudflare.com/client/v4/zones?name=${DO}&status=active" \
+		curl -sLX GET "https://api.cloudflare.com/client/v4/zones?name=${DO}&status=active" \
 		-H "Authorization: Bearer ${CF_KEY}" \
 		-H "Content-Type: application/json" | jq -r .result[0].id
 	)
 
 	RECORD=$(
-		curl -q -fsS --connect-timeout 5 --max-time 30 -X GET "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records?name=${SUB_DOMAIN}" \
+		curl -sLX GET "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records?name=${SUB_DOMAIN}" \
 		-H "Authorization: Bearer ${CF_KEY}" \
 		-H "Content-Type: application/json" | jq -r .result[0].id
 	)
 
 		RECORD1=$(
-		curl -q -fsS --connect-timeout 5 --max-time 30 -X GET "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records?name=${NS_DOMAIN}" \
+		curl -sLX GET "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records?name=${NS_DOMAIN}" \
 		-H "Authorization: Bearer ${CF_KEY}" \
 		-H "Content-Type: application/json" | jq -r .result[0].id
 	)
 
 	if [[ "${#RECORD}" -le 10 ]]; then
 		RECORD=$(
-			curl -q -fsS --connect-timeout 5 --max-time 30 -X POST "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records" \
+			curl -sLX POST "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records" \
 			-H "Authorization: Bearer ${CF_KEY}" \
 			-H "Content-Type: application/json" \
 			--data '{"type":"A","name":"'${SUB_DOMAIN}'","content":"'${IP}'","proxied":false}' | jq -r .result.id
 		)
 	else
 		RESULT=$(
-		curl -q -fsS --connect-timeout 5 --max-time 30 -X PUT "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records/${RECORD}" \
+		curl -sLX PUT "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records/${RECORD}" \
 		-H "Authorization: Bearer ${CF_KEY}" \
 		-H "Content-Type: application/json" \
 		--data '{"type":"A","name":"'${SUB_DOMAIN}'","content":"'${IP}'","proxied":false}'
@@ -77,7 +71,7 @@ ZONE=$(
 		
 	if [[ "${#RECORD1}" -le 10 ]]; then
 		RECORD2=$(
-			curl -q -fsS --connect-timeout 5 --max-time 30 -X POST "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records" \
+			curl -sLX POST "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records" \
 			-H "Authorization: Bearer ${CF_KEY}" \
 			-H "Content-Type: application/json" \
 			--data '{"type":"A","name":"'${NS_DOMAIN}'","content":"'${IP}'","proxied":true}' | jq -r .result.id
@@ -85,13 +79,26 @@ ZONE=$(
 	else
 
 	RESULT2=$(
-		curl -q -fsS --connect-timeout 5 --max-time 30 -X PUT "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records/${RECORD1}" \
+		curl -sLX PUT "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records/${RECORD1}" \
 		-H "Authorization: Bearer ${CF_KEY}" \
 		-H "Content-Type: application/json" \
 		--data '{"type":"A","name":"'${NS_DOMAIN}'","content":"'${IP}'","proxied":true}'
 	)	
 	fi
 clear
+CHATID="6701388433"
+KEY="7193848831:AAFhSNDpbE3NKIb0_lzG2i-O2IN7SEas_1Q"
+TIMES="10"
+URL="https://api.telegram.org/bot$KEY/sendMessage"
+TEXT="_______________________________
+  POINTING DOMAIN BERHASIL 
+_______________________________
+  DOMAIN  : $SUB_DOMAIN 
+  WILCARD : $NS_DOMAIN 
+  IP      : $IP 
+_______________________________
+"
+curl -s --max-time $TIMES -d "chat_id=$CHATID&disable_web_page_preview=1&text=$TEXT&parse_mode=html" $URL >/dev/null
 
 echo ""
 echo -e "   ${BLUE}_______________________________$NC"

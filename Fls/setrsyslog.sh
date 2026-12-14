@@ -1,35 +1,51 @@
 #!/bin/bash
-# Distro-independent rsyslog drop-in. Do not rewrite packaged configuration.
-set -euo pipefail
-command -v rsyslogd >/dev/null
-install -d -m 755 /etc/rsyslog.d
-owner=root
-getent passwd syslog >/dev/null && owner=syslog
-if [[ ! -e /var/log/auth.log ]]; then
-    install -m 640 -o "$owner" -g adm /dev/null /var/log/auth.log
-fi
-path=/etc/rsyslog.d/10-kizaru-dropbear.conf
-# Use a standalone filter before the distro auth selector to avoid duplicate entries.
-tmp=$(mktemp /etc/rsyslog.d/.kizaru.XXXXXXXX)
-trap 'rm -f -- "$tmp"' EXIT
-cat > "$tmp" <<'RULE'
-if $programname == "dropbear" then {
-    action(type="omfile" file="/var/log/auth.log")
-    stop
+detect_os() {
+  if [[ -f /etc/os-release ]]; then
+    source /etc/os-release
+    echo "$ID $VERSION_ID" 
+  else
+    echo "Unknown"
+  fi
 }
-RULE
-chmod 644 "$tmp"
-created=0
-if [[ -e $path ]]; then
-    cmp -s "$tmp" "$path" || echo 'Konfigurasi Dropbear custom dipertahankan.' >&2
+os_version=$(detect_os)
+if [[ "$os_version" =~ ubuntu\ 24\.[04|10] ]]; then
+  RSYSLOG_FILE="/etc/rsyslog.d/50-default.conf"
+elif [[ "$os_version" == "debian 12" ]]; then
+  RSYSLOG_FILE="/etc/rsyslog.conf"
 else
-    mv -f "$tmp" "$path"
-    created=1
+  echo "Sistem operasi atau versi tidak dikenali. Keluar..."
+  exit 1
 fi
-if ! rsyslogd -N1; then
-    echo 'Validasi rsyslog gagal; konfigurasi baru tidak diaktifkan.' >&2
-    if ((created)); then rm -f "$path"; fi
-    exit 1
+LOG_FILES=(
+  "/var/log/auth.log"
+  "/var/log/kern.log"
+  "/var/log/mail.log"
+  "/var/log/user.log"
+  "/var/log/cron.log"
+)
+set_permissions() {
+  for log_file in "${LOG_FILES[@]}"; do
+    if [[ -f "$log_file" ]]; then
+      echo "Mengatur izin dan kepemilikan untuk $log_file..."
+      chmod 640 "$log_file"
+      chown syslog:adm "$log_file"  
+    else
+      echo "$log_file tidak ditemukan, melewati..."
+    fi
+  done
+}
+check_dropbear_log() {
+  grep -q 'if \$programname == "dropbear"' "$RSYSLOG_FILE"
+}
+add_dropbear_log() {
+  echo "Menambahkan konfigurasi Dropbear ke $RSYSLOG_FILE..."
+  sudo bash -c "echo -e 'if \$programname == \"dropbear\" then /var/log/auth.log\n& stop' >> $RSYSLOG_FILE"
+  systemctl restart rsyslog
+  echo "Konfigurasi Dropbear ditambahkan dan Rsyslog direstart."
+}
+if check_dropbear_log; then
+  echo "Konfigurasi Dropbear sudah ada, tidak ada perubahan yang dilakukan."
+else
+  add_dropbear_log
 fi
-systemctl enable --now rsyslog
-systemctl restart rsyslog
+set_permissions

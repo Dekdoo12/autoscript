@@ -1,20 +1,10 @@
-# V5 Installer & Xray Recovery (testing)
-
-Versi perbaikan installer dengan pemeriksaan Xray langsung, recovery instalasi parsial dan log permanen. Baca **PERBAIKAN-INSTALL-XRAY.md** terlebih dahulu. Status: testing, bukan Stable. Tahap 7 tidak diaktifkan kembali.
-
-# KIZARU STORE VPN — V5 Selective Rollback (Tahap 2–6, build testing)
-
-**Baca `ROLLBACK-TAHAP-1-7.md` terlebih dahulu.** Basis versi tahap 6: integrasi tahap 7 dilepas; gate backup dan prefetch tahap 1 disederhanakan. Helper integritas, backup rollback dan perlindungan akun yang masih dibutuhkan tahap 2–6 tetap ada. Sebagian perbaikan keamanan independen RC1 dipertahankan. Dokumen tahap historis di bawah bukan petunjuk yang berlaku jika berbeda dengan dokumen rollback.
-
-**API SellVPN dan bot Kyt legacy tidak boleh diaktifkan otomatis dalam build ini.** Bot reseller eksternal, ZIP API dan Google Drive tidak diubah. Source legacy dipertahankan, tetapi tidak kompatibel terverifikasi dengan backend dinamis. Jangan downgrade VPS yang sudah memiliki tahap 7 atau gunakan updater untuk instalasi parsial. Uji pada VPS Ubuntu 22.04 bersih, bukan produksi. Log installer: `/root/kizaru-install.*.log`.
+### INSTALL SCRIPT — TAHAP 4 (MODULAR)
 
 Upload **isi** folder `v5-main` ke root repository `Dekdoo12/autoscript`, branch `main` (bukan file ZIP atau folder pembungkus). File `v5.sh`, `update.sh`, `Modules/`, `Cdy/` dan folder lain harus berada di root repo. Periksa dan bersihkan kunci/kredensial bawaan sebelum publish; lihat `TAHAP-4.md`.
 
 ```bash
-apt update -y && apt install -y wget curl jq at screen python3 && wget -q -O v5.sh https://raw.githubusercontent.com/Dekdoo12/autoscript/main/v5.sh && chmod +x v5.sh && screen -S install ./v5.sh
+apt update -y && apt install -y wget curl jq at screen && wget -q -O v5.sh https://raw.githubusercontent.com/Dekdoo12/autoscript/main/v5.sh && chmod +x v5.sh && screen -S install ./v5.sh
 ```
-
-**Verifikasi upstream otomatis (build testing):** Xray v1.8.24 memakai checksum publisher `.dgst`; GeoIP/GeoSite memakai `.sha256sum` pada satu tag release; vnStat memakai paket APT bertanda tangan distro (tahap 6; pin 2.6 tetap di manifest upstream untuk referensi); ACME 3.1.6 memakai tanda tangan tag dan public key maintainer; Wondershaper menggunakan paket APT jika tersedia (opsional). Tidak perlu mengisi hash manual untuk jalur inti tersebut. Akses GitHub/HTTPS, Git dan OpenSSH client dengan dukungan `ssh-keygen -Y verify` diperlukan; installer memasang tool jika belum tersedia. Binary tertutup UDP Custom/API SellVPN serta installer NoobzVPN dan gotop tetap memerlukan pin tepercaya sebelum pemasangan. Lihat `TAHAP-1-REFINED.md`.
 
 **Hanya untuk VPS baru/testing.** Installer otomatis mengunduh paket lengkap dari GitHub; tidak perlu mengekstrak ZIP manual di VPS. Installer lama menginisialisasi ulang database akun; jangan menjalankan `v5.sh` di VPS yang sudah berisi pelanggan. Branding dan endpoint repo asli tetap dipertahankan. Instalasi membutuhkan akses internet dan dependensi upstream.
 
@@ -28,38 +18,16 @@ wget -q -O update.sh https://raw.githubusercontent.com/Dekdoo12/autoscript/main/
 
 Updater otomatis mengambil paket terbaru dari GitHub, termasuk migrasi pertama dari versi lama. Pada tahap 4, menu 8 juga menjalankan updater yang mengambil paket terbaru. Backup/snapshot dan uji di VPS testing terlebih dahulu. Update tidak mematikan modul lama secara otomatis. Pemanggilan langsung dari checkout repository lengkap tetap mendukung pengujian lokal tanpa mengambil arsip baru.
 
-Update VPS lama tidak memerlukan pin upstream baru. Updater memeriksa manifest, membuat backup file yang diubah, dan melakukan rollback file updater jika terjadi kegagalan. Pastikan Python 3 tersedia. Gunakan `kizaru-backup create manual`, `kizaru-backup list`, dan `kizaru-backup verify ID_BACKUP` setelah update.
-
-Baca `TAHAP-1-REFINED.md` (menggantikan prosedur pin lama), `TAHAP-1.md` dan `TAHAP-4.md` sebelum instalasi atau migrasi. Paket ini merupakan build pengujian, bukan rilis produksi terverifikasi.
-
-### STABILITAS SSH — TAHAP 2
-
-Setelah instalasi baru atau update profil root standar, login SSH root tidak membuka menu otomatis. Ketik `menu` untuk membuka menu seperti biasa. Profil root kustom tidak diubah. Jadwal auto-kill lama dipertahankan; cek nilai limit di menu AutoKill (jadwal 1 menit lama tanpa argumen masih memakai default 1).
-
-- `tendang [maksimum]` menindak sesi SSH berlebih menurut batas yang lebih kecil dari limit global dan limit akun; `limitssh-ip` memakai limit akun. Keduanya tidak merestart SSH, Dropbear atau WS dan tidak mengunci password. Sesi dengan bukti autentikasi tidak lengkap tidak ditindak.
-- `kizaru-ssh-sessions list` dan `kizaru-ssh-sessions counts` bersifat read-only. `cek-ssh`, `ceklim`, dan bagian SSH `cek-multilogin` memakai snapshot sesi yang sama. OpenVPN tetap ditampilkan terpisah oleh `cek-ssh`/`cek-multilogin`, tanpa ditindak oleh auto-kill SSH.
-- Fix WS/ePro menggunakan binary repository yang sudah diverifikasi dari cache lokal, menyimpan konfigurasi custom, dan mencoba rollback jika repair gagal. Perbaikan eksplisit WS dapat memutus tunnel; tidak dijalankan otomatis pada update.
-- Penghentian sesi menggunakan pidfd (Python >=3.9 dan kernel Linux yang mendukung), tanpa fallback kill PID mentah. Instalasi baru mempertahankan port/password/key login lama dan mengaktifkan perlindungan Fail2ban untuk port SSH langsung; update VPS lama tidak mengganti sshd_config atau jail yang sedang dipakai.
-
-Lihat `TAHAP-2.md` untuk batasan, perubahan perilaku limit, uji VPS dan recovery. Tahap 7 dilepas pada build rollback ini; audit RC1 tidak berlaku sebagai jaminan produksi. Tetap build testing.
-
-### BACKEND XRAY — TAHAP 3 (BUILD TESTING)
-
-- Satu `xray-quota.service`, interval 60 detik + waktu proses. Batch statsquery tanpa reset counter. File kuota lama dipertahankan.
-- Renew tanpa restart; API user dinamis tersedia (lihat bagian penyempurnaan tahap 3). Expired diproses sekaligus dengan penegakan strict. Xray v1.8.24 tetap dipakai.
-- Backend dan updater memakai lock yang sama. Limit IP opsional membaca tail log aktif dan rotasi terbaru dalam batas total 8 MiB per siklus, bukan jumlah koneksi simultan. Kuota ambigu karena email sama lintas protokol dilewati.
-- `kizaru-xray settings-status`, `kizaru-xray list`, `journalctl -u xray-quota -n 50 --no-pager` untuk pemeriksaan.
-- Jangan menggunakan provisioning akun dari bot/API lama secara bersamaan atau restore/fix konfigurasi ketika worker aktif: jalur eksternal lama belum memakai backend bersama. Integrasi penuh adalah tahap 7.
-- Baca `TAHAP-3.md` sebelum update. Uji VPS dengan snapshot; build ini belum diverifikasi pada Xray nyata.
+Baca `TAHAP-4.md` sebelum instalasi atau migrasi. Paket ini merupakan build pengujian, bukan rilis produksi terverifikasi.
 
 ### FITUR TAMBAHAN
-- Swap adaptif berdasarkan RAM dan disk (tanpa menimpa swap lama)
+- Tambah Swap 1GiB
 - Pemasangan yang dinamis
 - Tuning profile pada server
 - Xray Core
 - Penambahan fail2ban
 - Auto block sebagian ads indo by default
-- Logrotate dengan retensi, tanpa pengosongan log setiap menit
+- Auto clear log per 3 menit
 - Auto deler expired
 - User Details Akun
 
@@ -90,49 +58,3 @@ Lihat `TAHAP-2.md` untuk batasan, perubahan perilaku limit, uji VPS dan recovery
 - Always Use HTTPS : OFF
 - UNDER ATTACK MODE : OFF
 ```
-
-### PENYEMPURNAAN TAHAP 3 — API DINAMIS XRAY
-
-Lihat `TAHAP-3-REFINED.md` sebagai rujukan terbaru, menggantikan keterangan restart pada `TAHAP-3.md`. Core tetap 1.8.24. Install baru menyiapkan HandlerService dan StatsService pada Unix socket privat; VPS lama tetap memakai config lama setelah update sampai `apt-get install -y python3-grpcio` dan `kizaru-xray dynamic-enable` dijalankan saat maintenance (satu restart). `kizaru-xray dynamic-status` melihat status konfigurasi, `kizaru-xray dynamic-check` memeriksa StatsService. API tambah/hapus/lock/unlock standar tidak membutuhkan restart pada jalur sukses, tetapi hapus/lock dinamis hanya mencegah autentikasi baru dan tidak menjamin sesi lama langsung terputus. Gunakan `--strict` untuk hapus/lock dengan restart. Penegakan kuota/IP dan expired tetap strict. `kizaru-xray dynamic-disable` kembali ke jalur restart tanpa membuka TCP API lama. Bot/API eksternal belum diadaptasi; hindari provisioning bersamaan. Build testing, belum diuji dengan core nyata/VPS.
-
-
-### OPTIMASI JARINGAN — TAHAP 5 (BUILD TESTING)
-
-Instalasi baru menggunakan BBR standar dan fq jika kernel mendukung, syncookies aktif jika didukung serta tidak ada override admin, dan buffer/timeout Nginx yang lebih wajar. Tidak mematikan IPv6 atau memaksa ukuran buffer TCP/UDP, budget jaringan, maupun conntrack. Port dan jalur WS/gRPC serta API Xray tidak berubah.
-
-Update tidak langsung mengubah jaringan VPS lama. Setelah snapshot, uji dari console provider dan jalankan satu per satu saat maintenance:
-
-```bash
-kizaru-network status
-kizaru-network plan
-kizaru-firewall status
-kizaru-network apply-proxy
-kizaru-network apply-kernel
-```
-
-`apply-proxy` hanya mengganti nilai legacy yang dikenal; validasi `nginx -t` dan `haproxy -c` sebelum reload service yang sebelumnya aktif, rollback jika gagal. `apply-kernel` mengomentari nilai agresif yang dikenal di `/etc/sysctl.conf`, mempertahankan konfigurasi custom dan routing/IPv6/forwarding VPS lama; runtime tuning yang dihapus kembali ke default kernel/distro setelah reboot maintenance yang terencana. Tidak ada reboot tambahan otomatis. `plan` tidak memuat modul kernel sehingga ketersediaan BBR dapat berbeda saat apply.
-
-UFW/firewalld/nftables yang aktif tidak dihapus atau ditimpa. Tidak ada perubahan otomatis pada kebijakan INPUT/FORWARD existing; `kizaru-firewall status` menampilkan listener, rules dan duplikasi persis FORWARD untuk review. Pemasangan filter bawaan menjadi idempoten; penghapusan duplikasi dan allowlist port VPS lama memerlukan review manual. SlowDNS dengan firewall manager aktif membutuhkan pengaturan manual; UDP Xray tidak dimatikan. Baca `TAHAP-5.md` untuk detail, batasan, dan pemulihan.
-
-
-### RESOURCE VPS — TAHAP 6 (BUILD TESTING)
-
-Instalasi baru tidak memasang reboot harian atau cron truncate log. Reboot akhir instalasi bersifat opsional (y/N). Jadwal expired 00:01/02:00 tetap; cron backup 23:00 lokal, nice +10 dan I/O best effort rendah. Menu autoreboot/autobackup tetap menyediakan nomor lama; jadwal custom dipertahankan. Jangan mengaktifkan reboot rutin jika tidak diperlukan.
-
-**VPS lama:** updater hanya memasang helper dan memperbarui unit worker kuota; jadwal aktif, fstab, konfigurasi jaringan, dan database akun tidak diubah otomatis. Setelah snapshot, lakukan pada maintenance:
-
-```bash
-apt-get install -y logrotate
-kizaru-resource status
-kizaru-resource plan
-kizaru-resource apply
-kizaru-resource swap-plan
-```
-
-`apply` memigrasikan cron bawaan yang dikenali dan konfigurasi rotasi; backup konfigurasi sebelum perubahan dan rollback file bila transaksi gagal. Cron custom/root crontab/timer tidak ditimpa; auto-reboot pilihan pengguna tetap sampai dinonaktifkan. Untuk OFF gunakan menu autoreboot nomor 7 atau `kizaru-resource schedule reboot 0`. Jika ingin menyiapkan swap baru sesudah review, gunakan `kizaru-resource swap-ensure`; tidak melakukan swapoff/mkswap pada swap yang telah ada. Penghapusan tuning VM legacy dari file sysctl tidak mengubah runtime sampai reboot maintenance; drop-in admin tidak diubah.
-
-Xray access/error log: logrotate terpisah diperiksa tiap jam pada menit 17, daily atau maxsize 32 MiB (bukan hard cap), 7 generasi, delaycompress, copytruncate tanpa restart Xray. Nginx/syslog memakai rotasi distro. Jika Xray telah memiliki rule logrotate admin, rule baru tidak ditambahkan. Bila plan gagal karena logrotate custom/ownership, periksa `logrotate -d /etc/logrotate.conf`, `stat /var/log/xray/{access,error}.log` dan `systemctl show -p User xray`; jangan menimpa config atau permission sembarangan. Jendela kecil copytruncate dapat kehilangan baris; limit IP tetap estimasi dari log.
-
-Backup otomatis lokal tersimpan di `/var/backups/kizaru/`, label `scheduled`, tujuh backup terjadwal lengkap terbaru setelah backup baru lolos verifikasi. Backup manual/update/rollback tidak dihapus otomatis. `kizaru-resource backup-run` memulai backup lokal; `kizaru-backup list`/`verify`/`extract` tetap tersedia. Disk guard bukan batas ukuran; jika disk terlalu penuh backup dilewati. ZIP legacy manual tetap kompatibel dengan `restore`, workspace baru `/var/backups/kizaru-legacy/` mode 700. Pengiriman Telegram otomatis **tidak aktif secara default**; untuk opt-in gunakan konfigurasi milik sendiri di `/etc/bot/backupbot.conf` root:root 0600 berisi `BOT_TOKEN=...` dan `CHAT_ID=...` (jangan publish kredensial), lalu `kizaru-resource backup-mode telegram`. Mode ini juga membuat backup lokal dan menggunakan legacy ZIP untuk Telegram. Kembali lokal: `kizaru-resource backup-mode local`. Backup manual legacy tetap memiliki mekanisme sumber bot lama; audit sebelum menggunakannya. Riwayat auto-backup bukan jaminan snapshot konsisten ketika akun sedang berubah; lakukan snapshot provider.
-
-vnStat dan chrony tetap aktif pada instalasi baru. Tidak ada kompilasi vnStat dari source atau sinkronisasi waktu paksa saat layanan chrony sudah berjalan; updater lama tidak mengubah database vnStat atau pengaturan waktu. Worker kuota tetap 60 detik, diberi bobot CPU/I/O rendah dan jeda restart 15 detik (tanpa hard CPU/RAM cap). Lihat `TAHAP-6.md` dan `HASIL-TEST-TAHAP-6.txt`. Tahap 7–8 belum dikerjakan.
