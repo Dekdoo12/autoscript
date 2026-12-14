@@ -1,0 +1,47 @@
+#!/bin/bash
+# Optional lifecycle manager. Never sourced by the core installer to install a feature.
+set -o pipefail
+umask 077
+BASE=/etc/autoscript-optional
+LIB=/usr/local/lib/autoscript-optional
+SELF=$(readlink -f "$0")
+[[ -f "$LIB/common.sh" ]] || LIB=$(dirname "$SELF")
+source "$LIB/common.sh" || exit 1
+features=(openvpn noobzvpn slowdns udp-custom udp-mini shadowsocks api)
+labels=(OpenVPN NoobzVPN SlowDNS UDP-Custom UDP-Mini Shadowsocks API)
+valid() { local f; for f in "${features[@]}"; do [[ $1 == "$f" ]] && return 0; done; return 1; }
+if [[ $# -gt 0 ]]; then
+    cmd=$1; f=${2:-}; valid "$f" || { echo 'Fitur tidak dikenal' >&2; exit 2; }
+    case "$cmd" in
+      status) status "$f";; active) [[ $(status "$f") == ACTIVE ]];;
+      restart-active) if [[ $(status "$f") == ACTIVE ]]; then restart_feature "$f"; else exit 0; fi;;
+      install|enable|disable|uninstall) [[ $EUID == 0 ]] || exit 1; run_action "$cmd" "$f";;
+      *) echo 'Gunakan: optional-features [status|active|restart-active|install|enable|disable|uninstall] FITUR'; exit 2;;
+    esac
+    exit $?
+fi
+[[ $EUID == 0 ]] || { echo 'Jalankan sebagai root'; exit 1; }
+submenu() {
+    local f=$1 name=$2 pick confirm act
+    while true; do
+        clear 2>/dev/null || :
+        printf '\033[1;36m========== %s MANAGER ==========\033[0m\n' "$name"
+        printf 'Status : %s\n\n' "$(status "$f")"
+        printf '1.) Instal\n2.) Aktifkan\n3.) Nonaktifkan (simpan data)\n4.) Hapus permanen\n\n0.) Batal\n'
+        read -rp 'Pilih : ' pick || return
+        case "$pick" in
+            1) act=install;; 2) act=enable;; 3) act=disable;; 4) act=uninstall;; 0) return;; *) continue;;
+        esac
+        run_action "$act" "$f"; local rc=$?
+        if ((rc)); then echo "Gagal / dibatalkan (kode $rc). Periksa pesan di atas."; else echo "Selesai. Status: $(status "$f")"; fi
+        read -rp 'Enter untuk kembali...' _ || return
+    done
+}
+while true; do
+    clear 2>/dev/null || :
+    printf '\033[1;36m========== OPTIONAL FEATURES ==========\033[0m\n'
+    for i in "${!features[@]}"; do printf '%s.) %-15s [%s]\n' "$((i+1))" "${labels[i]}" "$(status "${features[i]}")"; done
+    printf '\n0.) Kembali\n'
+    read -rp 'Pilih : ' pick || exit
+    case "$pick" in [1-7]) submenu "${features[pick-1]}" "${labels[pick-1]}";; 0) exit;; esac
+done

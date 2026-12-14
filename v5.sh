@@ -1,35 +1,4 @@
 #!/bin/bash
-# Stage 4: GitHub entrypoint; standalone invocation fetches the complete release.
-V5_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-if [[ ! -f "$V5_ROOT/v5.sh" || ! -f "$V5_ROOT/update.sh" || ! -s "$V5_ROOT/Modules/deploy.sh" || ! -s "$V5_ROOT/Cdy/menu.zip" || ! -s "$V5_ROOT/Fls/limit.sh" ]]; then
-    (
-        set -e
-        umask 077
-        V5_FETCH_DIR=$(mktemp -d /tmp/kizaru-stage4.XXXXXXXX)
-        trap 'rm -rf -- "$V5_FETCH_DIR"' EXIT
-        trap 'exit 130' INT
-        trap 'exit 143' TERM
-        V5_ARCHIVE_URL="https://github.com/Dekdoo12/autoscript/archive/refs/heads/main.tar.gz"
-        echo "Mengunduh paket lengkap KIZARU STORE VPN dari GitHub..."
-        if command -v wget >/dev/null 2>&1; then
-            wget --timeout=30 --tries=3 -q --show-progress -O "$V5_FETCH_DIR/source.tar.gz" "$V5_ARCHIVE_URL"
-        elif command -v curl >/dev/null 2>&1; then
-            curl -fL --connect-timeout 15 --max-time 300 --retry 2 -o "$V5_FETCH_DIR/source.tar.gz" "$V5_ARCHIVE_URL"
-        else
-            echo "wget atau curl diperlukan." >&2; exit 1
-        fi
-        mkdir "$V5_FETCH_DIR/source"
-        tar -xzf "$V5_FETCH_DIR/source.tar.gz" -C "$V5_FETCH_DIR/source" --strip-components=1 --no-same-owner --no-same-permissions
-        for f in v5.sh update.sh Modules/deploy.sh Modules/service-manager Modules/config.py Modules/account-status.sh Cdy/menu.zip Cfg/config.json Cfg/xray.conf Cfg/tun.conf Cfg/slowdns.sh Cfg/m-noobz Fls/limit.sh Fls/limit-ip Fls/vmess Fls/vless Fls/trojan Fls/shadowsocks Fls/udp-mini Fls/udp-mini-1.service Fls/udp-mini-2.service Fls/udp-mini-3.service Fls/limitvmess.service Fls/limitvless.service Fls/limittrojan.service Fls/limitshadowsocks.service Vpn/openvpn Vpn/vpn.zip Bot/kyt.sh Bot/bot.zip Bot/kyt.zip; do
-            if [[ ! -s "$V5_FETCH_DIR/source/$f" ]]; then
-                echo "Paket GitHub tidak lengkap: $f. Operasi dibatalkan." >&2; exit 1
-            fi
-        done
-        bash -n "$V5_FETCH_DIR/source/v5.sh"
-        bash "$V5_FETCH_DIR/source/v5.sh" "$@"
-    )
-    exit $?
-fi
 export DEBIAN_FRONTEND=noninteractive
 echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6
 # Bootstrap package manager and basic dependencies
@@ -140,7 +109,10 @@ sts="${Error}"
 fi
 echo -e "\e[32mloading...\e[0m"
 clear
-REPO="https://raw.githubusercontent.com/Dekdoo12/autoscript/main/"
+REPO="${AUTOSCRIPT_REPO:-https://raw.githubusercontent.com/Dekdoo12/autoscript/main}/"
+REPO="${REPO%/}/"
+V5_SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+repo_get() { if [[ -f "$V5_SOURCE/$1" ]]; then cp -- "$V5_SOURCE/$1" "$2"; else wget -q -O "$2" "${REPO}$1"; fi; }
 V5_LOCAL_MENU="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/Cdy/menu.zip"
 start=$(date +%s)
 secs_to_human() {
@@ -255,7 +227,7 @@ apt-get -y install \
   ntpdate xz-utils gnupg2 dnsutils lsb-release chrony libnss3-dev libnspr4-dev pkg-config libpam0g-dev \
   libcap-ng-dev libcap-ng-utils libselinux1-dev libcurl4-openssl-dev flex bison make \
   libnss3-tools libevent-dev xl2tpd apt git speedtest-cli p7zip-full libjpeg-dev \
-  zlib1g-dev python3-full shc build-essential nodejs nginx php \
+  zlib1g-dev python3-full python3 shc build-essential nodejs nginx php \
   php-fpm php-cli php-mysql p7zip-full squid libcurl4-openssl-dev lsb-release 
 apt purge -y apache2 stunnel4 stunnel
 systemctl enable chrony --now
@@ -344,7 +316,6 @@ function make_folder_xray() {
 rm -rf /etc/vmess/.vmess.db
 rm -rf /etc/vless/.vless.db
 rm -rf /etc/trojan/.trojan.db
-rm -rf /etc/shadowsocks/.shadowsocks.db
 rm -rf /etc/ssh/.ssh.db
 rm -rf /etc/bot/.bot.db
 mkdir -p /etc/bot
@@ -352,7 +323,6 @@ mkdir -p /etc/xray
 mkdir -p /etc/vmess
 mkdir -p /etc/vless
 mkdir -p /etc/trojan
-mkdir -p /etc/shadowsocks
 mkdir -p /etc/ssh
 mkdir -p /usr/bin/xray/
 mkdir -p /var/log/xray/
@@ -372,13 +342,11 @@ touch /var/log/xray/error.log
 touch /etc/vmess/.vmess.db
 touch /etc/vless/.vless.db
 touch /etc/trojan/.trojan.db
-touch /etc/shadowsocks/.shadowsocks.db
 touch /etc/ssh/.ssh.db
 touch /etc/bot/.bot.db
 echo "& plughin Account" >>/etc/vmess/.vmess.db
 echo "& plughin Account" >>/etc/vless/.vless.db
 echo "& plughin Account" >>/etc/trojan/.trojan.db
-echo "& plughin Account" >>/etc/shadowsocks/.shadowsocks.db
 echo "& plughin Account" >>/etc/ssh/.ssh.db
 }
 function install_xray() {
@@ -388,8 +356,8 @@ domainSock_dir="/run/xray";! [ -d $domainSock_dir ] && mkdir  $domainSock_dir
 chown www-data.www-data $domainSock_dir
 latest_version="$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases | grep tag_name | sed -E 's/.*"v(.*)".*/\1/' | head -n 1)"
 bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install -u www-data --version 1.8.24
-install -m 644 "$V5_ROOT/Cfg/config.json" /etc/xray/config.json || return 1
-python3 "$V5_ROOT/Modules/config.py" shadow /etc/xray/config.json off --template "$V5_ROOT/Cfg/config.json" || return 1
+repo_get Cfg/config.json /etc/xray/config.json || return 1
+if grep -Eq '"protocol"[[:space:]]*:[[:space:]]*"shadowsocks"' /etc/xray/config.json; then echo "Repo lama: konfigurasi optional belum tersedia" >&2; return 1; fi
 wget -O /etc/systemd/system/runn.service "${REPO}Fls/runn.service" >/dev/null 2>&1
 domain=$(cat /etc/xray/domain)
 IPVS=$(cat /etc/xray/ipvps)
@@ -398,13 +366,11 @@ clear
 curl -s ipinfo.io/city >>/etc/xray/city
 curl -s ipinfo.io/org | cut -d " " -f 2-10 >>/etc/xray/isp
 print_install "Memasang Konfigurasi Packet"
-wget -O /etc/haproxy/haproxy.cfg "${REPO}Cfg/haproxy.cfg" >/dev/null 2>&1
-install -m 644 "$V5_ROOT/Cfg/xray.conf" /etc/nginx/conf.d/xray.conf || return 1
-python3 "$V5_ROOT/Modules/config.py" nginx-ss /etc/nginx/conf.d/xray.conf off || return 1
-python3 "$V5_ROOT/Modules/config.py" nginx-ovpn /etc/nginx/conf.d/xray.conf off || return 1
+repo_get Cfg/haproxy.cfg /etc/haproxy/haproxy.cfg || return 1
+repo_get Cfg/xray.conf /etc/nginx/conf.d/xray.conf || return 1
 sed -i "s/xxx/${domain}/g" /etc/haproxy/haproxy.cfg
 sed -i "s/xxx/${domain}/g" /etc/nginx/conf.d/xray.conf
-curl ${REPO}Cfg/nginx.conf > /etc/nginx/nginx.conf
+repo_get Cfg/nginx.conf /etc/nginx/nginx.conf || return 1
 test -s /etc/xray/xray.crt && test -s /etc/xray/xray.key || { echo "SSL belum tersedia" >&2; return 1; }
 (umask 077; cat /etc/xray/xray.crt /etc/xray/xray.key > /etc/haproxy/hap.pem.new) && chmod 600 /etc/haproxy/hap.pem.new && mv -f /etc/haproxy/hap.pem.new /etc/haproxy/hap.pem || return 1
 nginx -t && haproxy -c -f /etc/haproxy/haproxy.cfg || return 1
@@ -482,13 +448,10 @@ ln -fs /usr/share/zoneinfo/Asia/Jakarta /etc/localtime
 sed -i 's/AcceptEnv/#AcceptEnv/g' /etc/ssh/sshd_config
 print_success "Password SSH"
 }
-function install_quota(){
-clear
-print_install "Memasang Service limit Quota (Xray Core)"
-bash "$V5_ROOT/Fls/limit.sh" || return 1
-print_success "files Quota Service"
+function core_limit(){
+local tmp; tmp=$(mktemp) || return 1
+repo_get Fls/limit.sh "$tmp" && grep -q 'Core quota only' "$tmp" && AUTOSCRIPT_REPO="$REPO" AUTOSCRIPT_SOURCE="$V5_SOURCE" bash "$tmp"; local rc=$?; rm -f "$tmp"; return "$rc"
 }
-clear
 function ins_SSHD(){
 clear
 print_install "Memasang SSHD"
@@ -563,7 +526,7 @@ password jokerman77
 logfile ~/.msmtp.log
 EOF
 chown -R www-data:www-data /etc/msmtprc
-wget -q -O /etc/ipserver "${REPO}Fls/ipserver" && bash /etc/ipserver
+repo_get Fls/ipserver /etc/ipserver && bash /etc/ipserver || return 1
 print_success "Backup Server"
 }
 clear
@@ -604,8 +567,7 @@ function ins_epro(){
 clear
 print_install "Menginstall ePro WebSocket Proxy"
 wget -O /usr/bin/ws "${REPO}Fls/ws" >/dev/null 2>&1
-install -m 644 "$V5_ROOT/Cfg/tun.conf" /usr/bin/tun.conf || return 1
-python3 "$V5_ROOT/Modules/config.py" tun /usr/bin/tun.conf off || return 1
+repo_get Cfg/tun.conf /usr/bin/tun.conf || return 1
 wget -O /etc/systemd/system/ws.service "${REPO}Fls/ws.service" >/dev/null 2>&1
 chmod +x /etc/systemd/system/ws.service
 chmod +x /usr/bin/ws
@@ -672,24 +634,17 @@ print_success "All Packet"
 function menu(){
 clear
 print_install "Memasang Menu Packet"
-apt install p7zip-full -y
-if [[ -f "$V5_LOCAL_MENU" ]]; then
-    cp -- "$V5_LOCAL_MENU" menu.zip || exit 1
-else
-    echo "Paket menu tahap 4 tidak ditemukan" >&2; return 1
-fi
-wget -q -O /usr/bin/enc "https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Enc/encrypt" ; chmod +x /usr/bin/enc
-7z x -pHeyHeyMauDecryptYaAwokawok menu.zip || exit 1
-chmod +x menu/*
-enc menu/*
-mv menu/* /usr/local/sbin
-rm -rf menu
-rm -rf menu.zip
-rm -rf /usr/local/sbin/*~
-rm -rf /usr/local/sbin/gz*
-rm -rf /usr/local/sbin/*.bak
-install -m 755 "$V5_ROOT/Cfg/m-noobz" /usr/local/sbin/m-noobz || return 1
-bash "$V5_ROOT/Modules/deploy.sh" || return 1
+local tmp; tmp=$(mktemp -d) || return 1
+repo_get Cdy/menu.zip "$tmp/menu.zip" && (cd "$tmp" && 7z x -y -pHeyHeyMauDecryptYaAwokawok menu.zip >/dev/null) || { rm -rf "$tmp"; return 1; }
+[[ -f "$tmp/menu/optional-features" && -f "$tmp/menu/optional-lib/common.sh" ]] || { echo "Arsip menu bukan versi optional"; rm -rf "$tmp"; return 1; }
+install -d -m 755 /usr/local/sbin /usr/local/lib/autoscript-optional
+cp -a "$tmp/menu/optional-lib/." /usr/local/lib/autoscript-optional/ || return 1
+rm -rf "$tmp/menu/optional-lib"
+chmod +x "$tmp/menu/"*; cp -a "$tmp/menu/." /usr/local/sbin/ || return 1
+install -d -m 700 /etc/autoscript-optional
+printf '%s\n' "$REPO" >/etc/autoscript-optional/repo
+[[ ! -d "$V5_SOURCE/Optional" ]] || printf '%s\n' "$V5_SOURCE" >/etc/autoscript-optional/source
+rm -rf "$tmp"
 }
 function profile(){
 clear
@@ -804,23 +759,18 @@ fi
 pasang_ssl || { print_error "SSL gagal; instalasi dihentikan"; exit 1; }
 install_xray || { print_error "Konfigurasi SSL/Proxy gagal; instalasi dihentikan"; exit 1; }
 ssh
-install_quota || { print_error "Pemasangan kuota gagal"; exit 1; }
+core_limit || { print_error "Core limit gagal"; exit 1; }
 ins_SSHD
 ins_dropbear
 ins_vnstat
 ins_backup
 ins_swab
 ins_Fail2ban
-ins_epro || { print_error "Konfigurasi WebSocket gagal"; exit 1; }
+ins_epro
 ins_restart
-menu || { print_error "Pemasangan menu gagal"; exit 1; }
+menu || { print_error "Menu optional gagal dipasang"; exit 1; }
 profile
 enable_services
-echo "Profil default: SSH + Xray (VMess, VLESS, Trojan). Modul tambahan OFF."
-if [[ -t 0 ]]; then
-  read -r -p "Atur layanan opsional sekarang? [y/N]: " v5_optional
-  if [[ $v5_optional == y || $v5_optional == Y ]]; then service-manager; fi
-fi
 restart_system
 }
 instal
@@ -846,10 +796,10 @@ sysctl -p >/dev/null 2>&1
 echo ""
 history -c
 rm -rf /root/menu
-rm -rf /root/*.zip
-rm -rf /root/*.sh
-rm -rf /root/LICENSE
-rm -rf /root/README.md
+# rm -rf /root/*.zip  # keep user files / local release
+# rm -rf /root/*.sh  # keep user files / local release
+# rm -rf /root/LICENSE  # keep user files / local release
+# rm -rf /root/README.md  # keep user files / local release
 rm -rf /root/domain
 secs_to_human "$(($(date +%s) - ${start}))"
 hostnamectl set-hostname $username
