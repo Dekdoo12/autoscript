@@ -1,0 +1,15 @@
+# /etc/kizaru-security/upstream.sha256 (root:root, mode 600)
+# Format: <64 hex SHA-256 obtained independently> <label>
+# A local pin overrides the repository pin for that label only.
+# Built-in trust paths: Xray v1.8.24 .dgst; GeoData same release .sha256sum;
+# vnstat 2.6 Buildroot SHA256; signed ACME tag 3.1.6; fixed WonderShaper commit.
+# Optional manual pins for xray-release, geosite, geoip, vnstat are supported.
+# The following still REQUIRE explicit trusted pins before fresh module install:
+# noobzvpn        https://github.com/Ilham24022001/noobzvpn/archive/HEAD.tar.gz
+# udp-custom      original Google Drive binary URL (see Modules/service-manager)
+# udp-config      original Google Drive config URL (see Modules/service-manager)
+# apisellvpn      original Google Drive binary URL (see Modules/service-manager)
+# gotop           optional; URL derived from latest upstream release as in original
+# Never pin a file merely because it downloaded successfully.
+
+# reseller: opaque reseller installer (only after independent verification)

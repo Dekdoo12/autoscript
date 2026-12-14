@@ -1,0 +1,53 @@
+TAHAP 7 — hasil pengujian lokal (tanpa VPS produksi)
+
+BBR belum tersedia; algoritma kernel dipertahankan.
+BBR belum tersedia; algoritma kernel dipertahankan.
+Backup: fixture
+Konfigurasi lama dipulihkan.
+Backup: fixture
+Tidak ada perubahan konfigurasi.
+Backup: fixture
+Konfigurasi lama dipulihkan.
+Limit tidak valid untuk alice; sesi tidak ditindak.
+Limit tidak valid untuk bob; sesi tidak ditindak.
+Username memiliki counter/sesi generasi lama; restart tervalidasi diperlukan.
+Rotasi Xray sudah dikelola sistem; tidak menambah rule duplikat. Pastikan kedua log access/error tercakup.
+fixture
+fixture
+fixture
+Xray vmess/alice locked: QUOTA 20/10
+Xray vless/bob locked: QUOTA 25/10
+Xray vmess/alice locked: QUOTA 20/10
+Kuota ambigu (email sama lintas protokol): vless/alice
+Kuota ambigu (email sama lintas protokol): vmess/alice
+----------------------------------------------------------------------
+Ran 146 tests in 19.970s
+
+OK
+
+Tes stage 7 detail:
+test_account_add_renew_lock_unlock_delete_shared_dynamic (test_integration_stage7.AccountTests.test_account_add_renew_lock_unlock_delete_shared_dynamic) ... ok
+test_input_validation_and_license_failure (test_integration_stage7.AccountTests.test_input_validation_and_license_failure) ... ok
+test_legacy_fields (test_integration_stage7.AccountTests.test_legacy_fields) ... ok
+test_other_protocol_exports_and_legacy_order (test_integration_stage7.AccountTests.test_other_protocol_exports_and_legacy_order) ... ok
+test_rpc_failure_rolls_back_exports (test_integration_stage7.AccountTests.test_rpc_failure_rolls_back_exports) ... ok
+test_ssh_guard_and_trial_expiry_fingerprint (test_integration_stage7.AccountTests.test_ssh_guard_and_trial_expiry_fingerprint) ... ok
+test_trial_scheduler_failure_rolls_back (test_integration_stage7.AccountTests.test_trial_scheduler_failure_rolls_back) ... ok
+test_bot_sync_preserves_existing_admin_and_rollback (test_integration_stage7.BotTests.test_bot_sync_preserves_existing_admin_and_rollback) ... ok
+test_bridge_passes_literal_shell_metacharacters (test_integration_stage7.BotTests.test_bridge_passes_literal_shell_metacharacters) ... ok
+test_payload_verified_and_no_credentials_or_binary_overlay (test_integration_stage7.BotTests.test_payload_verified_and_no_credentials_or_binary_overlay) ... ok
+test_stage7_scope (test_integration_stage7.BotTests.test_stage7_scope) ... ok
+test_cache_ttl_and_exact_license (test_integration_stage7.CacheTests.test_cache_ttl_and_exact_license) ... ok
+test_license_expiry_and_ambiguity (test_integration_stage7.CacheTests.test_license_expiry_and_ambiguity) ... ok
+test_monitor_local_only (test_integration_stage7.CacheTests.test_monitor_local_only) ... ok
+test_negative_cache_no_stale_authorization (test_integration_stage7.CacheTests.test_negative_cache_no_stale_authorization) ... ok
+test_timeout_shell_wrapper (test_integration_stage7.CacheTests.test_timeout_shell_wrapper) ... ok
+
+----------------------------------------------------------------------
+Ran 16 tests in 0.586s
+
+OK
+
+Syntax: 51 script menu, 58 script bot shell, 11 file Python bot berubah/baru lulus; syntax file top-level berubah/baru lulus.
+Checksum: 146
+ seluruh entri lulus sha256sum --strict -c.

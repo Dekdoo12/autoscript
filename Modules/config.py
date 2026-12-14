@@ -39,6 +39,13 @@ def inbounds(text):
 def shadow(text, template, enabled):
     start, end, items = inbounds(text)
     ss = [item for item in items if item[0].get('protocol') == 'shadowsocks']
+    dynamic = any(obj.get('tag')=='api' and obj.get('listen')=='/run/kizaru-xray-api/api.sock,0600' for obj,raw in items)
+    def ss_tag(obj):
+        return {'10004':'kizaru-shadowsocks-ws','10008':'kizaru-shadowsocks-grpc'}.get(str(obj.get('port')))
+    def compare(obj):
+        obj=dict(obj)
+        if dynamic and obj.get('tag')==ss_tag(obj): obj.pop('tag',None)
+        return obj
     if enabled and ss:
         if len(ss) != 2:
             raise ValueError('inbound Shadowsocks tidak lengkap; periksa manual')
@@ -51,12 +58,16 @@ def shadow(text, template, enabled):
                 raise ValueError('masih ada akun Shadowsocks; migrasikan akun sebelum menonaktifkan')
             # Do not discard custom inbound credentials or settings.
         original = [obj for obj, raw in inbounds(template)[2] if obj.get('protocol') == 'shadowsocks']
-        if [obj for obj, raw in ss] != original:
+        if [compare(obj) for obj, raw in ss] != original:
             raise ValueError('inbound Shadowsocks berbeda dari template; nonaktifkan secara manual agar data tidak hilang')
         items = [item for item in items if item[0].get('protocol') != 'shadowsocks']
     else:
         for pos, item in enumerate(inbounds(template)[2]):
             if item[0].get('protocol') == 'shadowsocks':
+                if dynamic:
+                    obj,raw=item; tag=ss_tag(obj)
+                    if not tag or obj.get('tag'): raise ValueError('Template SS custom')
+                    obj=dict(obj,tag=tag); raw=raw.replace('{','{\n        "tag": "'+tag+'",',1); item=(obj,raw)
                 items.insert(min(pos, len(items)), item)
     result = text[:start] + '\n      ' + ',\n      '.join(raw for _, raw in items) + '\n  ' + text[end:]
     json.loads(uncomment(result))

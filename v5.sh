@@ -1,7 +1,7 @@
 #!/bin/bash
 # Stage 4: GitHub entrypoint; standalone invocation fetches the complete release.
 V5_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-if [[ ! -f "$V5_ROOT/v5.sh" || ! -f "$V5_ROOT/update.sh" || ! -s "$V5_ROOT/Modules/deploy.sh" || ! -s "$V5_ROOT/Cdy/menu.zip" || ! -s "$V5_ROOT/Fls/limit.sh" ]]; then
+if [[ ! -f "$V5_ROOT/v5.sh" || ! -f "$V5_ROOT/update.sh" || ! -s "$V5_ROOT/Modules/deploy.sh" || ! -s "$V5_ROOT/Cdy/menu.zip" || ! -s "$V5_ROOT/Fls/limit.sh" || ! -s "$V5_ROOT/Security/SHA256SUMS" ]]; then
     (
         set -e
         umask 077
@@ -12,32 +12,74 @@ if [[ ! -f "$V5_ROOT/v5.sh" || ! -f "$V5_ROOT/update.sh" || ! -s "$V5_ROOT/Modul
         V5_ARCHIVE_URL="https://github.com/Dekdoo12/autoscript/archive/refs/heads/main.tar.gz"
         echo "Mengunduh paket lengkap KIZARU STORE VPN dari GitHub..."
         if command -v wget >/dev/null 2>&1; then
-            wget --timeout=30 --tries=3 -q --show-progress -O "$V5_FETCH_DIR/source.tar.gz" "$V5_ARCHIVE_URL"
+            wget --https-only --timeout=30 --tries=3 -q --show-progress -O "$V5_FETCH_DIR/source.tar.gz" "$V5_ARCHIVE_URL"
         elif command -v curl >/dev/null 2>&1; then
-            curl -fL --connect-timeout 15 --max-time 300 --retry 2 -o "$V5_FETCH_DIR/source.tar.gz" "$V5_ARCHIVE_URL"
+            curl --proto '=https' --proto-redir '=https' -fL --connect-timeout 15 --max-time 300 --retry 2 -o "$V5_FETCH_DIR/source.tar.gz" "$V5_ARCHIVE_URL"
         else
             echo "wget atau curl diperlukan." >&2; exit 1
         fi
         mkdir "$V5_FETCH_DIR/source"
+        python3 - "$V5_FETCH_DIR/source.tar.gz" <<'PYSAFE'
+import sys, tarfile, pathlib
+with tarfile.open(sys.argv[1], 'r:gz') as t:
+    seen=set(); roots=set(); total=0
+    for m in t.getmembers():
+        p=pathlib.PurePosixPath(m.name)
+        if p.is_absolute() or '..' in p.parts or not p.parts or not (m.isdir() or m.isfile()) or p in seen:
+            raise SystemExit('Arsip GitHub tidak aman')
+        if len(p.parts)==1 and not m.isdir(): raise SystemExit('Invalid archive root')
+        seen.add(p); roots.add(p.parts[0]); total+=m.size
+    if len(roots)!=1 or total>1024**3: raise SystemExit('Invalid archive size/root')
+PYSAFE
         tar -xzf "$V5_FETCH_DIR/source.tar.gz" -C "$V5_FETCH_DIR/source" --strip-components=1 --no-same-owner --no-same-permissions
-        for f in v5.sh update.sh Modules/deploy.sh Modules/service-manager Modules/config.py Modules/account-status.sh Cdy/menu.zip Cfg/config.json Cfg/xray.conf Cfg/tun.conf Cfg/slowdns.sh Cfg/m-noobz Fls/limit.sh Fls/limit-ip Fls/vmess Fls/vless Fls/trojan Fls/shadowsocks Fls/udp-mini Fls/udp-mini-1.service Fls/udp-mini-2.service Fls/udp-mini-3.service Fls/limitvmess.service Fls/limitvless.service Fls/limittrojan.service Fls/limitshadowsocks.service Vpn/openvpn Vpn/vpn.zip Bot/kyt.sh Bot/bot.zip Bot/kyt.zip; do
+        for f in v5.sh update.sh Security/SHA256SUMS Security/verify.sh Security/upstream-auto.sh Security/acme.allowed_signers Security/upstream.sha256 Security/backup-manager Security/safe-archive.py Modules/network.py Modules/firewall.sh Modules/resource.py Modules/info.py Modules/net-client.sh Modules/account-api.py Modules/sellvpn-install.py Security/sellvpn-drive.conf Modules/account-templates.json Modules/bot-ssh.py Modules/bot-sync.py Cfg/nginx.conf Cfg/haproxy.cfg Fls/bbr.sh Modules/deploy.sh Modules/service-manager Modules/config.py Modules/account-status.sh Cdy/menu.zip Cfg/config.json Cfg/xray.conf Cfg/tun.conf Cfg/slowdns.sh Cfg/m-noobz Fls/ssh-sessions.py Fls/ssh-profile.py Fls/ssh-ws-repair Fls/ws Fls/ws.service Fls/limit.sh Fls/xray-backend.py Fls/xray-quota.service Fls/limit-ip Fls/vmess Fls/vless Fls/trojan Fls/shadowsocks Fls/udp-mini Fls/udp-mini-1.service Fls/udp-mini-2.service Fls/udp-mini-3.service Fls/limitvmess.service Fls/limitvless.service Fls/limittrojan.service Fls/limitshadowsocks.service Vpn/openvpn Vpn/vpn.zip Bot/kyt.sh Bot/bot.zip Bot/kyt.zip; do
             if [[ ! -s "$V5_FETCH_DIR/source/$f" ]]; then
                 echo "Paket GitHub tidak lengkap: $f. Operasi dibatalkan." >&2; exit 1
             fi
+            if [[ $f != Security/SHA256SUMS ]]; then
+                awk -v f="$f" '$2==f {n++} END {exit(n!=1)}' "$V5_FETCH_DIR/source/Security/SHA256SUMS" || { echo "Manifest tidak mencakup $f" >&2; exit 1; }
+            fi
         done
+        (cd "$V5_FETCH_DIR/source" && sha256sum --strict --quiet -c Security/SHA256SUMS)
         bash -n "$V5_FETCH_DIR/source/v5.sh"
         bash "$V5_FETCH_DIR/source/v5.sh" "$@"
     )
     exit $?
 fi
+# Stage 1: verify release before any system changes.
+(cd "$V5_ROOT" && sha256sum --strict --quiet -c Security/SHA256SUMS) || { echo 'Integritas paket gagal.' >&2; exit 1; }
+source "$V5_ROOT/Security/verify.sh" || exit 1
+[[ $EUID == 0 ]] || { echo 'Jalankan sebagai root.' >&2; exit 1; }
+# Never reinitialize existing accounts by rerunning the fresh installer.
+if [[ -s /etc/xray/config.json || -s /etc/ssh/.ssh.db || -s /etc/vmess/.vmess.db || -s /etc/vless/.vless.db || -s /etc/trojan/.trojan.db || -s /etc/shadowsocks/.shadowsocks.db ]]; then
+    echo 'Instalasi lama terdeteksi. Gunakan update.sh; installer baru ditolak.' >&2; exit 1
+fi
+source "$V5_ROOT/Security/upstream-auto.sh" || exit 1
+install_backup=$(bash "$V5_ROOT/Security/backup-manager" create preinstall) || { echo 'Backup awal gagal; instalasi dibatalkan.' >&2; exit 1; }
+echo "Backup konfigurasi awal: /var/backups/kizaru/$install_backup (bukan snapshot OS)."
+V5_PREFETCH=$(mktemp -d /tmp/kizaru-payloads.XXXXXXXX) || exit 1
+chmod 700 "$V5_PREFETCH"
+trap 'rm -rf -- "$V5_PREFETCH"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# APT authenticates these tools through configured distro signing keys.
+if ! command -v git >/dev/null || ! command -v ssh-keygen >/dev/null; then
+    apt-get update && apt-get install -y git openssh-client ca-certificates || exit 1
+fi
+GEO_TAG=$(kizaru_geo_tag) || exit 1
+kizaru_fetch xray-release https://github.com/XTLS/Xray-core/releases/download/v1.8.24/Xray-linux-64.zip "$V5_PREFETCH/xray-release" || exit 1
+kizaru_git_source wondershaper "$V5_PREFETCH/wondershaper" || exit 1
+kizaru_fetch geosite "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/download/$GEO_TAG/geosite.dat" "$V5_PREFETCH/geosite" || exit 1
+kizaru_fetch geoip "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/download/$GEO_TAG/geoip.dat" "$V5_PREFETCH/geoip" || exit 1
+if [[ ! -x /root/.acme.sh/acme.sh ]]; then kizaru_git_source acme "$V5_PREFETCH/acme" || exit 1; fi
 export DEBIAN_FRONTEND=noninteractive
-echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6
 # Bootstrap package manager and basic dependencies
 dpkg --configure -a
 apt-get -f install -y
 apt-get update
-apt-get install -y ca-certificates wget curl jq at screen ruby
+apt-get install -y ca-certificates wget curl jq at screen ruby logrotate || exit 1
 update-ca-certificates
+source "$V5_ROOT/Modules/net-client.sh" || exit 1
 # Optional cosmetic package; installer must continue if unavailable
 apt-get install -y wondershaper lolcat >/dev/null 2>&1 || true
 gem install lolcat >/dev/null 2>&1 || true
@@ -55,13 +97,15 @@ NC='\e[0m'
 red='\e[1;31m'
 green='\e[0;32m'
 TIME=$(date '+%d %b %Y')
-ipsaya=$(wget -qO- ipinfo.io/ip)
+ipsaya=$(python3 "$V5_ROOT/Modules/info.py" ip) || exit 1
 echo "$ipsaya" > /etc/bin/.ipvps
 TIMES="10"
-eval $(wget -qO- "https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Fls/botkey")
+# Parse only the two legacy assignment values; never eval a network response.
+KEY=$(sed -nE 's/^export KEY="?([A-Za-z0-9:_-]+)"?$/\1/p' "$V5_ROOT/Fls/botkey")
+CHATID=$(sed -nE 's/^export CHATID="?(-?[0-9]+)"?$/\1/p' "$V5_ROOT/Fls/botkey")
 URL="https://api.telegram.org/bot$KEY/sendMessage"
 clear
-export IP=$( curl -sS icanhazip.com )
+export IP="$ipsaya"
 clear
 clear && clear && clear
 clear;clear;clear
@@ -104,17 +148,18 @@ fi
 red='\e[1;31m'
 green='\e[0;32m'
 NC='\e[0m'
-MYIP=$(curl -sS ipv4.icanhazip.com)
+MYIP="$ipsaya"
 echo -e "\e[32mloading...\e[0m"
 clear
-MYIP=$(curl -sS ipv4.icanhazip.com)
+MYIP="$ipsaya"
 echo -e "\e[32mloading...\e[0m"
 clear
 clear
 rm -f /usr/bin/user
-username=$(curl https://raw.githubusercontent.com/kizaruvpn/izinsc/main/ip | grep $MYIP | awk '{print $2}')
+license_line=$(python3 "$V5_ROOT/Modules/info.py" license) || exit 1
+read -r username expx <<< "$license_line"
 echo "$username" >/usr/bin/user
-expx=$(curl https://raw.githubusercontent.com/kizaruvpn/izinsc/main/ip | grep $MYIP | awk '{print $3}')
+
 echo "$expx" >/usr/bin/e
 username=$(cat /usr/bin/user)
 exp=$(cat /usr/bin/e)
@@ -132,8 +177,8 @@ mai="datediff "$Exp" "$DATE""
 Info="(${green}Active${NC})"
 Error="(${RED}ExpiRED${NC})"
 today=`date -d "0 days" +"%Y-%m-%d"`
-Exp1=$(curl https://raw.githubusercontent.com/kizaruvpn/izinsc/main/ip | grep $MYIP | awk '{print $4}')
-if [[ $today < $Exp1 ]]; then
+Exp1="$expx"
+if [[ $Exp1 == Lifetime || $today < $Exp1 ]]; then
 sts="${Info}"
 else
 sts="${Error}"
@@ -175,13 +220,15 @@ fi
 }
 print_install "Membuat direktori xray"
 mkdir -p /etc/xray
-curl -s ifconfig.me > /etc/xray/ipvps
+printf '%s\n' "$ipsaya" > /etc/xray/ipvps
 touch /etc/xray/domain
 mkdir -p /var/log/xray
 chown www-data.www-data /var/log/xray
 chmod +x /var/log/xray
 touch /var/log/xray/access.log
 touch /var/log/xray/error.log
+chown www-data:www-data /var/log/xray/access.log /var/log/xray/error.log
+chmod 0640 /var/log/xray/access.log /var/log/xray/error.log
 mkdir -p /var/lib/kyt >/dev/null 2>&1
 while IFS=":" read -r a b; do
 case $a in
@@ -198,7 +245,7 @@ export tanggal=`date -d "0 days" +"%d-%m-%Y - %X" `
 export OS_Name=$( cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/PRETTY_NAME//g' | sed 's/=//g' | sed 's/"//g' )
 export Kernel=$( uname -r )
 export Arch=$( uname -m )
-export IP=$( curl -sS ipv4.icanhazip.com )
+export IP="$ipsaya"
 function first_setup(){
 timedatectl set-timezone Asia/Jakarta
 echo iptables-persistent iptables-persistent/autosave_v4 boolean true | debconf-set-selections
@@ -238,29 +285,32 @@ apt install zip p7zip-full speedtest-cli pwgen openssl socat cron bash-completio
 apt install figlet -y
 apt-get upgrade -y
 apt install ntpdate -y
-ntpdate pool.ntp.org
 apt-get clean
 # autoremove intentionally skipped during installation to avoid removing required packages
 apt-get install -y debconf-utils util-linux bsdextrautils || apt-get install -y debconf-utils util-linux bsdmainutils
 apt-get remove --purge exim4 -y
-apt-get remove --purge ufw firewalld apache2 -y
+apt-get remove --purge apache2 -y
 apt-get install -y --no-install-recommends software-properties-common
 echo iptables-persistent iptables-persistent/autosave_v4 boolean true | debconf-set-selections
 echo iptables-persistent iptables-persistent/autosave_v6 boolean true | debconf-set-selections
 apt-get -y install \
-  gawk iptables iptables-persistent netfilter-persistent figlet ruby libxml-parser-perl \
+  gawk iptables figlet ruby libxml-parser-perl \
   squid nmap screen curl jq bzip2 gzip coreutils rsyslog iftop htop zip unzip net-tools \
   sed gnupg bc apt-transport-https build-essential dirmngr libxml-parser-perl \
-  neofetch lsof openssl fail2ban tmux socat cron bash-completion \
+  neofetch lsof openssl fail2ban tmux socat cron logrotate bash-completion \
   ntpdate xz-utils gnupg2 dnsutils lsb-release chrony libnss3-dev libnspr4-dev pkg-config libpam0g-dev \
   libcap-ng-dev libcap-ng-utils libselinux1-dev libcurl4-openssl-dev flex bison make \
   libnss3-tools libevent-dev xl2tpd apt git speedtest-cli p7zip-full libjpeg-dev \
-  zlib1g-dev python3-full shc build-essential nodejs nginx php \
+  zlib1g-dev python3-full python3-grpcio shc build-essential nodejs nginx php \
   php-fpm php-cli php-mysql p7zip-full squid libcurl4-openssl-dev lsb-release 
+if ! bash "$V5_ROOT/Modules/firewall.sh" managed; then
+    apt-get install -y iptables-persistent netfilter-persistent || return 1
+else
+    echo 'Firewall existing dipertahankan; pastikan port layanan diizinkan oleh administrator.'
+fi
 apt purge -y apache2 stunnel4 stunnel
-systemctl enable chrony --now
-chronyc sourcestats -v
-chronyc tracking -v
+systemctl enable --now chrony || return 1
+chronyc tracking -v || true
 print_success "Packet Yang Dibutuhkan"
 }
 clear
@@ -290,7 +340,7 @@ echo $host1 > /root/domain
 echo ".::. KIZARUVPN .::." > /etc/xray/username
 echo ""
 elif [[ $host == "2" ]]; then
-wget ${REPO}Fls/cf.sh && chmod +x cf.sh && ./cf.sh
+bash "$V5_ROOT/Fls/cf.sh" || return 1
 rm -f /root/cf.sh
 clear
 else
@@ -300,15 +350,14 @@ fi
 }
 clear
 restart_system() {
-USRSC=$(wget -qO- https://raw.githubusercontent.com/kizaruvpn/izinsc/main/ip | grep $ipsaya | awk '{print $2}')
-EXPSC=$(wget -qO- https://raw.githubusercontent.com/kizaruvpn/izinsc/main/ip | grep $ipsaya | awk '{print $3}')
+USRSC="$username"
+EXPSC="$expx"
 TIMEZONE=$(printf '%(%H:%M:%S)T')
 TEXT="
 <code>────────────────────</code>
 <b> 🟢 NOTIFICATIONS INSTALL 🟢</b>
 <code>────────────────────</code>
 <code>user   : </code><code>$Username</code>
-<code>PW     : </code><code>$Password</code>
 <code>ID     : </code><code>$USRSC</code>
 <code>Domain : </code><code>$domain</code>
 <code>Date   : </code><code>$TIME</code>
@@ -318,6 +367,7 @@ TEXT="
 <code>────────────────────</code>
 <i>Automatic Notification from Github</i>
 "
+[[ -n "$KEY" && -n "$CHATID" ]] || return 0
 curl -s --max-time $TIMES -d "chat_id=$CHATID&disable_web_page_preview=1&text=$TEXT&parse_mode=html" $URL >/dev/null
 }
 clear
@@ -327,12 +377,16 @@ print_install "Memasang SSL Pada Domain"
 domain=$(cat /etc/xray/domain) || return 1
 [[ -n "$domain" ]] || { echo "Domain kosong" >&2; return 1; }
 mkdir -p /root/.acme.sh || return 1
-systemctl stop nginx haproxy || return 1
 if [[ ! -x /root/.acme.sh/acme.sh ]]; then
-    curl -fsSL https://acme-install.netlify.app/acme.sh -o /root/.acme.sh/acme.sh || return 1
-    chmod +x /root/.acme.sh/acme.sh || return 1
-    /root/.acme.sh/acme.sh --upgrade --auto-upgrade || return 1
+    local acmework
+    acmework=$(mktemp -d) || return 1
+    if ! (set -e; python3 "$V5_ROOT/Security/safe-archive.py" "$V5_PREFETCH/acme" "$acmework" && cd "$acmework" && ./acme.sh --install --home /root/.acme.sh --nocron --noprofile); then rm -rf "$acmework"; return 1; fi
+    rm -rf "$acmework"
+    # Install normal renewal schedule without enabling automatic code upgrades.
+    /root/.acme.sh/acme.sh --install-cronjob --home /root/.acme.sh || return 1
+    # Do not immediately replace the verified ACME file with an unpinned upgrade.
 fi
+systemctl stop nginx haproxy || return 1
 /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt || return 1
 /root/.acme.sh/acme.sh --issue -d "$domain" --standalone -k ec-256 --force || return 1
 (umask 077; /root/.acme.sh/acme.sh --installcert -d "$domain" --fullchainpath /etc/xray/xray.crt --keypath /etc/xray/xray.key --ecc) || return 1
@@ -369,6 +423,8 @@ chmod +x /var/log/xray
 touch /etc/xray/domain
 touch /var/log/xray/access.log
 touch /var/log/xray/error.log
+chown www-data:www-data /var/log/xray/access.log /var/log/xray/error.log
+chmod 0640 /var/log/xray/access.log /var/log/xray/error.log
 touch /etc/vmess/.vmess.db
 touch /etc/vless/.vless.db
 touch /etc/trojan/.trojan.db
@@ -386,11 +442,19 @@ clear
 print_install "Core Xray 1.8.24 Latest Version"
 domainSock_dir="/run/xray";! [ -d $domainSock_dir ] && mkdir  $domainSock_dir
 chown www-data.www-data $domainSock_dir
-latest_version="$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases | grep tag_name | sed -E 's/.*"v(.*)".*/\1/' | head -n 1)"
-bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install -u www-data --version 1.8.24
+# Keep original Xray version; verify the actual release binary, not a moving installer script.
+local xrwork
+xrwork=$(mktemp -d) || return 1
+if ! (set -e; cp "$V5_PREFETCH/xray-release" "$xrwork/xray.zip" && unzip -p "$xrwork/xray.zip" xray > "$xrwork/xray" && test -s "$xrwork/xray" && install -m 755 "$xrwork/xray" /usr/local/bin/xray && install -d -m 755 /usr/local/share/xray); then rm -rf "$xrwork"; return 1; fi
+rm -rf "$xrwork"
+install -m 644 "$V5_PREFETCH/geosite" /usr/local/share/xray/geosite.dat || return 1
+chmod 644 /usr/local/share/xray/geosite.dat
+install -m 644 "$V5_PREFETCH/geoip" /usr/local/share/xray/geoip.dat || return 1
+chmod 644 /usr/local/share/xray/geoip.dat
 install -m 644 "$V5_ROOT/Cfg/config.json" /etc/xray/config.json || return 1
 python3 "$V5_ROOT/Modules/config.py" shadow /etc/xray/config.json off --template "$V5_ROOT/Cfg/config.json" || return 1
-wget -O /etc/systemd/system/runn.service "${REPO}Fls/runn.service" >/dev/null 2>&1
+/usr/bin/python3 "$V5_ROOT/Fls/xray-backend.py" prepare-config /etc/xray/config.json || return 1
+kizaru_asset Fls/runn.service /etc/systemd/system/runn.service 644 || return 1
 domain=$(cat /etc/xray/domain)
 IPVS=$(cat /etc/xray/ipvps)
 print_success "Core Xray 1.8.24 Latest Version"
@@ -398,13 +462,13 @@ clear
 curl -s ipinfo.io/city >>/etc/xray/city
 curl -s ipinfo.io/org | cut -d " " -f 2-10 >>/etc/xray/isp
 print_install "Memasang Konfigurasi Packet"
-wget -O /etc/haproxy/haproxy.cfg "${REPO}Cfg/haproxy.cfg" >/dev/null 2>&1
+kizaru_asset Cfg/haproxy.cfg /etc/haproxy/haproxy.cfg 644 || return 1
 install -m 644 "$V5_ROOT/Cfg/xray.conf" /etc/nginx/conf.d/xray.conf || return 1
 python3 "$V5_ROOT/Modules/config.py" nginx-ss /etc/nginx/conf.d/xray.conf off || return 1
 python3 "$V5_ROOT/Modules/config.py" nginx-ovpn /etc/nginx/conf.d/xray.conf off || return 1
 sed -i "s/xxx/${domain}/g" /etc/haproxy/haproxy.cfg
 sed -i "s/xxx/${domain}/g" /etc/nginx/conf.d/xray.conf
-curl ${REPO}Cfg/nginx.conf > /etc/nginx/nginx.conf
+kizaru_asset Cfg/nginx.conf /etc/nginx/nginx.conf 644 || return 1
 test -s /etc/xray/xray.crt && test -s /etc/xray/xray.key || { echo "SSL belum tersedia" >&2; return 1; }
 (umask 077; cat /etc/xray/xray.crt /etc/xray/xray.key > /etc/haproxy/hap.pem.new) && chmod 600 /etc/haproxy/hap.pem.new && mv -f /etc/haproxy/hap.pem.new /etc/haproxy/hap.pem || return 1
 nginx -t && haproxy -c -f /etc/haproxy/haproxy.cfg || return 1
@@ -417,11 +481,16 @@ Documentation=https://github.com
 After=network.target nss-lookup.target
 [Service]
 User=www-data
+RuntimeDirectory=kizaru-xray-api
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=no
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
+Environment=XRAY_LOCATION_ASSET=/usr/local/share/xray
 ExecStart=/usr/local/bin/xray run -config /etc/xray/config.json
 Restart=on-failure
+RestartSec=5s
 RestartPreventExitStatus=23
 LimitNOFILE=1000000
 LimitNPROC=65535
@@ -433,7 +502,7 @@ print_success "Konfigurasi Packet"
 function ssh(){
 clear
 print_install "Memasang Password SSH"
-wget -O /etc/pam.d/common-password "${REPO}Fls/password"
+kizaru_asset Fls/password /etc/pam.d/common-password 644 || return 1
 chmod +x /etc/pam.d/common-password
 DEBIAN_FRONTEND=noninteractive dpkg-reconfigure keyboard-configuration
 debconf-set-selections <<<"keyboard-configuration keyboard-configuration/altgr select The default for the keyboard layout"
@@ -476,35 +545,37 @@ END
 chmod +x /etc/rc.local
 systemctl enable rc-local
 systemctl start rc-local.service
-echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6
-sed -i '$ i\echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6' /etc/rc.local
 ln -fs /usr/share/zoneinfo/Asia/Jakarta /etc/localtime
-sed -i 's/AcceptEnv/#AcceptEnv/g' /etc/ssh/sshd_config
 print_success "Password SSH"
 }
 function install_quota(){
 clear
 print_install "Memasang Service limit Quota (Xray Core)"
-bash "$V5_ROOT/Fls/limit.sh" || return 1
+KIZARU_DYNAMIC_FRESH=1 bash "$V5_ROOT/Fls/limit.sh" || return 1
 print_success "files Quota Service"
 }
 clear
 function ins_SSHD(){
 clear
 print_install "Memasang SSHD"
-wget -q -O /etc/ssh/sshd_config "${REPO}Fls/sshd" >/dev/null 2>&1
-chmod 700 /etc/ssh/sshd_config
-/etc/init.d/ssh restart
-systemctl restart ssh
-/etc/init.d/ssh status
+# Validate candidate before replacing the currently usable SSH configuration.
+install -d -m 755 /run/sshd || return 1
+# Banner must exist before validation/reload.
+kizaru_asset Bnr/issue.net /etc/banner.txt 644 || return 1
+sshd -t -f "$V5_ROOT/Fls/sshd" || return 1
+kizaru_asset Fls/sshd /etc/ssh/sshd_config 600 || return 1
+sshd -t || return 1
+# Configuration was validated above; reload rather than restart active daemon.
+if systemctl is-active --quiet ssh; then systemctl reload ssh || return 1
+else systemctl start ssh || return 1; fi
 print_success "SSHD"
 }
 clear
 function ins_dropbear(){
 clear
 print_install "Menginstall Dropbear"
-apt-get install dropbear -y 
-wget -q -O /etc/default/dropbear "${REPO}Cfg/dropbear.conf"
+apt-get install dropbear -y || return 1
+kizaru_asset Cfg/dropbear.conf /etc/default/dropbear 644 || return 1
 chmod +x /etc/default/dropbear
 echo "KizaruVpn Server" > /etc/handeling
 echo "Yellow" >> /etc/handeling
@@ -516,22 +587,15 @@ clear
 print_install "Menginstall Vnstat"
 NET=$(ip route show default 2>/dev/null | awk '/default/ {print $5; exit}')
 [ -z "$NET" ] && NET=$(ls /sys/class/net 2>/dev/null | grep -v '^lo$' | head -n1)
-apt -y install vnstat > /dev/null 2>&1
-/etc/init.d/vnstat restart
-apt -y install libsqlite3-dev > /dev/null 2>&1
-wget https://humdi.net/vnstat/vnstat-2.6.tar.gz
-tar zxvf vnstat-2.6.tar.gz
-cd vnstat-2.6
-./configure --prefix=/usr --sysconfdir=/etc && make && make install
-cd
-vnstat -u -i $NET
-sed -i 's/Interface "'""eth0""'"/Interface "'""$NET""'"/g' /etc/vnstat.conf
-chown vnstat:vnstat /var/lib/vnstat -R
-systemctl enable vnstat
-/etc/init.d/vnstat restart
-/etc/init.d/vnstat status
-rm -f /root/vnstat-2.6.tar.gz
-rm -rf /root/vnstat-2.6
+apt-get install -y vnstat || return 1
+# Use distro-signed vnStat v2; retain the database, avoid make/install over APT.
+[[ -n "$NET" && -d /sys/class/net/$NET ]] || return 1
+systemctl enable --now vnstat || return 1
+if ! vnstat --dbiflist 1 | grep -Fxq -- "$NET"; then
+    vnstat --add -i "$NET" || return 1
+    # A newly added interface may require one restart depending on distro config.
+    systemctl restart vnstat || return 1
+fi
 print_success "Vnstat"
 }
 function ins_backup(){
@@ -539,13 +603,11 @@ clear
 print_install "Memasang Backup Server"
 apt install rclone -y
 printf "q\n" | rclone config
-wget -O /root/.config/rclone/rclone.conf "${REPO}Cfg/rclone.conf"
-cd /bin
-git clone https://github.com/magnific0/wondershaper.git
-cd wondershaper
-make install
-cd
-rm -rf wondershaper
+kizaru_asset Cfg/rclone.conf /root/.config/rclone/rclone.conf 600 || return 1
+local wswork
+wswork=$(mktemp -d) || return 1
+if ! (set -e; cp "$V5_PREFETCH/wondershaper" "$wswork/source.tar.gz" && mkdir "$wswork/src" && python3 "$V5_ROOT/Security/safe-archive.py" "$wswork/source.tar.gz" "$wswork/src" && cd "$wswork/src" && make install); then rm -rf "$wswork"; return 1; fi
+rm -rf "$wswork"
 echo > /home/files
 apt install msmtp-mta ca-certificates bsd-mailx -y
 cat<<EOF>>/etc/msmtprc
@@ -563,77 +625,67 @@ password jokerman77
 logfile ~/.msmtp.log
 EOF
 chown -R www-data:www-data /etc/msmtprc
-wget -q -O /etc/ipserver "${REPO}Fls/ipserver" && bash /etc/ipserver
+kizaru_asset Fls/ipserver /etc/ipserver 700 && bash /etc/ipserver || return 1
 print_success "Backup Server"
 }
 clear
 function ins_swab(){
 clear
-print_install "Memasang Swap 1 G"
+print_install "Memeriksa Swap sesuai RAM dan disk"
 gotop_latest="$(curl -s https://api.github.com/repos/xxxserxxx/gotop/releases | grep tag_name | sed -E 's/.*"v(.*)".*/\1/' | head -n 1)"
 gotop_link="https://github.com/xxxserxxx/gotop/releases/download/v$gotop_latest/gotop_v"$gotop_latest"_linux_amd64.deb"
-curl -sL "$gotop_link" -o /tmp/gotop.deb
-dpkg -i /tmp/gotop.deb >/dev/null 2>&1
-if ! swapon --show=NAME --noheadings 2>/dev/null | grep -qx '/swapfile'; then
-  if [ ! -f /swapfile ]; then
-    fallocate -l 1G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none
-  fi
-  chown root:root /swapfile
-  chmod 0600 /swapfile
-  mkswap /swapfile >/dev/null 2>&1
-  swapon /swapfile >/dev/null 2>&1 || true
-fi
-grep -qE '^/swapfile[[:space:]]' /etc/fstab || echo '/swapfile swap swap defaults 0 0' >> /etc/fstab
-chronyd -q 'server 0.id.pool.ntp.org iburst'
-chronyc sourcestats -v
-chronyc tracking -v
-wget ${REPO}Fls/bbr.sh &&  chmod +x bbr.sh && ./bbr.sh
-print_success "Swap 1 G"
+if kizaru_pin gotop >/dev/null 2>&1; then
+    local gotopwork; gotopwork=$(mktemp -d) || return 1
+    if kizaru_fetch gotop "$gotop_link" "$gotopwork/gotop.deb"; then dpkg -i "$gotopwork/gotop.deb" >/dev/null 2>&1 || echo 'gotop gagal dipasang.'; fi
+    rm -rf "$gotopwork"
+else echo 'gotop dilewati: hash terpercaya belum tersedia.'; fi
+# Swap is optional; existing swap/zram/fstab entries are never reformatted.
+install -m 755 "$V5_ROOT/Security/backup-manager" /usr/local/sbin/kizaru-backup || return 1
+python3 "$V5_ROOT/Modules/resource.py" swap-ensure || echo 'Swap tidak dapat disiapkan; periksa manual.' >&2
+bash "$V5_ROOT/Fls/bbr.sh" || return 1
+print_success "Swap / BBR"
 }
 function ins_Fail2ban(){
 clear
 print_install "Menginstall Fail2ban"
 clear
-echo "Banner /etc/banner.txt" >>/etc/ssh/sshd_config
 sed -i 's@DROPBEAR_BANNER=""@DROPBEAR_BANNER="/etc/banner.txt"@g' /etc/default/dropbear
-wget -O /etc/banner.txt "${REPO}Bnr/issue.net"
-wget -q ${REPO}Fls/setrsyslog.sh && chmod +x setrsyslog.sh && ./setrsyslog.sh
+kizaru_asset Bnr/issue.net /etc/banner.txt 644 || return 1
+bash "$V5_ROOT/Fls/setrsyslog.sh" || return 1
+# Fresh install only: preserve password login and all SSH ports; protect direct ports.
+install -d -m 755 /etc/fail2ban/jail.d || return 1
+cat >/etc/fail2ban/jail.d/90-kizaru-ssh.local <<'JAIL'
+[sshd]
+enabled = true
+port = 22,2222,2223
+ignoreip = 127.0.0.0/8 ::1
+JAIL
+if [[ -r /etc/fail2ban/filter.d/dropbear.conf && -f /var/log/auth.log ]]; then
+    cat >>/etc/fail2ban/jail.d/90-kizaru-ssh.local <<'JAIL'
+
+[dropbear]
+enabled = true
+port = 109,143
+ignoreip = 127.0.0.0/8 ::1
+logpath = /var/log/auth.log
+backend = auto
+JAIL
+fi
+fail2ban-client -t || return 1
 print_success "Fail2ban"
 }
 function ins_epro(){
 clear
 print_install "Menginstall ePro WebSocket Proxy"
-wget -O /usr/bin/ws "${REPO}Fls/ws" >/dev/null 2>&1
+kizaru_asset Fls/ws /usr/bin/ws 755 || return 1
 install -m 644 "$V5_ROOT/Cfg/tun.conf" /usr/bin/tun.conf || return 1
 python3 "$V5_ROOT/Modules/config.py" tun /usr/bin/tun.conf off || return 1
-wget -O /etc/systemd/system/ws.service "${REPO}Fls/ws.service" >/dev/null 2>&1
-chmod +x /etc/systemd/system/ws.service
-chmod +x /usr/bin/ws
-chmod 644 /usr/bin/tun.conf
-systemctl disable ws
-systemctl stop ws
-systemctl enable ws
-systemctl start ws
-systemctl restart ws
-wget -q -O /usr/local/share/xray/geosite.dat "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat" >/dev/null 2>&1
-wget -q -O /usr/local/share/xray/geoip.dat "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat" >/dev/null 2>&1
-wget -O /usr/sbin/ftvpn "${REPO}Fls/ftvpn" >/dev/null 2>&1
+kizaru_asset Fls/ws.service /etc/systemd/system/ws.service 644 || return 1
+systemctl daemon-reload || return 1
+systemctl enable --now ws || return 1
+kizaru_asset Fls/ftvpn /usr/sbin/ftvpn 755 || return 1
 chmod +x /usr/sbin/ftvpn
-iptables -A FORWARD -m string --string "get_peers" --algo bm -j DROP
-iptables -A FORWARD -m string --string "announce_peer" --algo bm -j DROP
-iptables -A FORWARD -m string --string "find_node" --algo bm -j DROP
-iptables -A FORWARD -m string --algo bm --string "BitTorrent" -j DROP
-iptables -A FORWARD -m string --algo bm --string "BitTorrent protocol" -j DROP
-iptables -A FORWARD -m string --algo bm --string "peer_id=" -j DROP
-iptables -A FORWARD -m string --algo bm --string ".torrent" -j DROP
-iptables -A FORWARD -m string --algo bm --string "announce.php?passkey=" -j DROP
-iptables -A FORWARD -m string --algo bm --string "torrent" -j DROP
-iptables -A FORWARD -m string --algo bm --string "announce" -j DROP
-iptables -A FORWARD -m string --algo bm --string "info_hash" -j DROP
-iptables-save > /etc/iptables.up.rules
-iptables-restore -t < /etc/iptables.up.rules
-netfilter-persistent save
-netfilter-persistent reload
+bash "$V5_ROOT/Modules/firewall.sh" legacy-filter || return 1
 cd
 apt autoclean -y >/dev/null 2>&1
 # autoremove intentionally skipped during installation
@@ -644,21 +696,16 @@ function ins_restart(){
 clear
 print_install "Restarting  All Packet"
 /etc/init.d/nginx restart
-/etc/init.d/ssh restart
-/etc/init.d/dropbear restart
-/etc/init.d/fail2ban restart
-/etc/init.d/vnstat restart
+/etc/init.d/dropbear restart || return 1
+/etc/init.d/fail2ban restart || return 1
 systemctl restart haproxy
-/etc/init.d/cron restart
 systemctl daemon-reload
-systemctl start netfilter-persistent
 systemctl enable --now nginx
 systemctl enable --now xray
 systemctl enable --now rc-local
 systemctl enable --now dropbear
 systemctl enable --now cron
 systemctl enable --now haproxy
-systemctl enable --now netfilter-persistent
 systemctl enable --now ws
 systemctl enable --now fail2ban
 history -c
@@ -678,7 +725,7 @@ if [[ -f "$V5_LOCAL_MENU" ]]; then
 else
     echo "Paket menu tahap 4 tidak ditemukan" >&2; return 1
 fi
-wget -q -O /usr/bin/enc "https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Enc/encrypt" ; chmod +x /usr/bin/enc
+kizaru_asset Enc/encrypt /usr/bin/enc 755 || return 1
 7z x -pHeyHeyMauDecryptYaAwokawok menu.zip || exit 1
 chmod +x menu/*
 enc menu/*
@@ -693,58 +740,19 @@ bash "$V5_ROOT/Modules/deploy.sh" || return 1
 }
 function profile(){
 clear
-cat >/root/.profile <<EOF
+cat >/root/.profile <<'EOF'
 if [ "$BASH" ]; then
 if [ -f ~/.bashrc ]; then
 . ~/.bashrc
 fi
 fi
 mesg n || true
-menu
+# KIZARU STORE VPN: ketik menu untuk membuka panel.
 EOF
 
-cat >/etc/cron.d/daily_backup <<-END
-		0 23 * * * root /usr/local/bin/daily_backup
-	END
-
-cat >/usr/local/bin/daily_backup <<-END
-#!/bin/bash
-/usr/local/sbin/backup -r now
-END
-	chmod +x /usr/local/bin/daily_backup
-
-cat >/etc/cron.d/xp_sc <<-END
-		1 0 * * * root /usr/local/bin/xp_sc
-	END
-
-cat >/usr/local/bin/xp_sc <<-END
-#!/bin/bash
-/usr/local/sbin/expsc -r now
-END
-	chmod +x /usr/local/bin/xp_sc
-
-cat >/etc/cron.d/xp_all <<-END
-SHELL=/bin/sh
-PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
-0 2 * * * root /usr/local/sbin/xp
-END
-cat >/etc/cron.d/logclean <<-END
-SHELL=/bin/sh
-PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
-*/10 * * * * root truncate -s 0 /var/log/syslog && truncate -s 0 /var/log/nginx/error.log && truncate -s 0 /var/log/nginx/access.log && truncate -s 0 /var/log/xray/error.log && truncate -s 0 /var/log/xray/access.log
-END
 chmod 644 /root/.profile
-cat >/etc/cron.d/daily_reboot <<-END
-SHELL=/bin/sh
-PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
-0 3 * * * root /sbin/reboot
-END
-echo "*/1 * * * * root echo -n > /var/log/nginx/access.log" >/etc/cron.d/log.nginx
-echo "*/1 * * * * root echo -n > /var/log/xray/access.log" >>/etc/cron.d/log.xray
-service cron restart
-cat >/home/daily_reboot <<-END
-5
-END
+# Stage 6: scoped backup, no automatic reboot, no minute log truncation.
+/usr/local/sbin/kizaru-resource fresh || return 1
 cat >/etc/systemd/system/rc-local.service <<EOF
 [Unit]
 Description=/etc/rc.local
@@ -763,30 +771,19 @@ echo "/bin/false" >>/etc/shells
 echo "/usr/sbin/nologin" >>/etc/shells
 cat >/etc/rc.local <<EOF
 #!/bin/bash
-systemctl restart netfilter-persistent
 exit 0
 EOF
 chmod +x /etc/rc.local
-AUTOREB=$(cat /home/daily_reboot)
-SETT=11
-if [ $AUTOREB -gt $SETT ]; then
-TIME_DATE="PM"
-else
-TIME_DATE="AM"
-fi
 print_success "Menu Packet"
 }
 function enable_services(){
 clear
 print_install "Enable Service"
 systemctl daemon-reload
-systemctl start netfilter-persistent
 systemctl enable --now rc-local
 systemctl enable --now cron
-systemctl enable --now netfilter-persistent
 systemctl restart nginx
 systemctl restart xray
-systemctl restart cron
 systemctl restart haproxy
 print_success "Enable Service"
 clear
@@ -795,27 +792,28 @@ function instal(){
 clear
 first_setup
 make_folder_xray
-pasang_domain
+pasang_domain || { print_error "pasang_domain gagal"; exit 1; }
 nginx_install
-base_package
+base_package || { print_error "base_package gagal"; exit 1; }
 if declare -F password_default >/dev/null 2>&1; then
   password_default
 fi
 pasang_ssl || { print_error "SSL gagal; instalasi dihentikan"; exit 1; }
 install_xray || { print_error "Konfigurasi SSL/Proxy gagal; instalasi dihentikan"; exit 1; }
-ssh
+ssh || { print_error "ssh gagal"; exit 1; }
 install_quota || { print_error "Pemasangan kuota gagal"; exit 1; }
-ins_SSHD
-ins_dropbear
-ins_vnstat
-ins_backup
-ins_swab
-ins_Fail2ban
+ins_SSHD || { print_error "ins_SSHD gagal"; exit 1; }
+ins_dropbear || { print_error "ins_dropbear gagal"; exit 1; }
+ins_vnstat || { print_error "ins_vnstat gagal"; exit 1; }
+ins_backup || { print_error "ins_backup gagal"; exit 1; }
+ins_swab || { print_error "ins_swab gagal"; exit 1; }
+ins_Fail2ban || { print_error "ins_Fail2ban gagal"; exit 1; }
 ins_epro || { print_error "Konfigurasi WebSocket gagal"; exit 1; }
 ins_restart
 menu || { print_error "Pemasangan menu gagal"; exit 1; }
-profile
+profile || { print_error "Konfigurasi resource gagal"; exit 1; }
 enable_services
+/usr/local/sbin/kizaru-xray dynamic-check || { print_error "Endpoint API privat gagal; periksa status Xray"; exit 1; }
 echo "Profil default: SSH + Xray (VMess, VLESS, Trojan). Modul tambahan OFF."
 if [[ -t 0 ]]; then
   read -r -p "Atur layanan opsional sekarang? [y/N]: " v5_optional
@@ -824,32 +822,9 @@ fi
 restart_system
 }
 instal
-NEW_FILE_MAX=65535
-NF_CONNTRACK_MAX="net.netfilter.nf_conntrack_max=262144"
-NF_CONNTRACK_TIMEOUT="net.netfilter.nf_conntrack_tcp_timeout_time_wait=30"
-SYSCTL_CONF="/etc/sysctl.conf"
-CURRENT_FILE_MAX=$(grep "^fs.file-max" "$SYSCTL_CONF" | awk '{print $3}' 2>/dev/null)
-if [ "$CURRENT_FILE_MAX" != "$NEW_FILE_MAX" ]; then
-    if grep -q "^fs.file-max" "$SYSCTL_CONF"; then
-        sed -i "s/^fs.file-max.*/fs.file-max = $NEW_FILE_MAX/" "$SYSCTL_CONF" >/dev/null 2>&1
-    else
-        echo "fs.file-max = $NEW_FILE_MAX" >> "$SYSCTL_CONF" 2>/dev/null
-    fi
-fi
-if ! grep -q "^net.netfilter.nf_conntrack_max" "$SYSCTL_CONF"; then
-    echo "$NF_CONNTRACK_MAX" >> "$SYSCTL_CONF" 2>/dev/null
-fi
-if ! grep -q "^net.netfilter.nf_conntrack_tcp_timeout_time_wait" "$SYSCTL_CONF"; then
-    echo "$NF_CONNTRACK_TIMEOUT" >> "$SYSCTL_CONF" 2>/dev/null
-fi
-sysctl -p >/dev/null 2>&1
 echo ""
 history -c
 rm -rf /root/menu
-rm -rf /root/*.zip
-rm -rf /root/*.sh
-rm -rf /root/LICENSE
-rm -rf /root/README.md
 rm -rf /root/domain
 secs_to_human "$(($(date +%s) - ${start}))"
 hostnamectl set-hostname $username
@@ -872,6 +847,8 @@ clear
 echo ""
 echo ""
 echo ""
-read -p "Press [ Enter ]  TO REBOOT"
-clear
-reboot
+if [[ -t 0 ]]; then
+  read -r -p "Reboot VPS sekarang jika diperlukan? [y/N]: " reboot_now
+  if [[ $reboot_now == y || $reboot_now == Y ]]; then reboot; fi
+fi
+

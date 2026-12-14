@@ -1,0 +1,20 @@
+[Unit]
+Description=KIZARU STORE VPN - Xray quota and optional IP worker
+After=network-online.target xray.service
+
+[Service]
+Type=simple
+User=root
+UMask=0077
+NoNewPrivileges=true
+ExecStart=/usr/local/sbin/kizaru-xray daemon
+Restart=on-failure
+RestartSec=15s
+Nice=5
+CPUWeight=50
+IOWeight=50
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+
+[Install]
+WantedBy=multi-user.target

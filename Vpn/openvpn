@@ -1,17 +1,19 @@
 #!/bin/bash
 export DEBIAN_FRONTEND=noninteractive
 OS=`uname -m`;
-MYIP=$(wget -qO- ipinfo.io/ip);
+MYIP=$(wget -4 -qO- ipinfo.io/ip);
 domain=$(cat /etc/xray/domain 2>/dev/null || cat /root/domain)
 [[ -n "$domain" ]] || exit 1
 MYIP2="s/xxxxxxxxx/$domain/g";
 function ovpn_install() {
+(cd /opt/kizaru-modules && sha256sum --strict --quiet -c Security/SHA256SUMS) || return 1
+[[ -s /opt/kizaru-modules/Vpn/vpn.zip ]] || return 1
 rm -rf /etc/openvpn
 mkdir -p /etc/openvpn
 if [[ -s /opt/kizaru-modules/Vpn/vpn.zip ]]; then
     cp /opt/kizaru-modules/Vpn/vpn.zip /etc/openvpn/vpn.zip || return 1
 else
-    wget -O /etc/openvpn/vpn.zip "https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Vpn/vpn.zip" >/dev/null 2>&1 || return 1
+    return 1
 fi
 unzip -d /etc/openvpn/ /etc/openvpn/vpn.zip || return 1
 rm -f /etc/openvpn/vpn.zip
@@ -27,8 +29,11 @@ systemctl enable --now openvpn-server@server-udp
 /etc/init.d/openvpn restart
 }
 function make_follow() {
-echo 1 > /proc/sys/net/ipv4/ip_forward
-sed -i 's/#net.ipv4.ip_forward=1/net.ipv4.ip_forward=1/g' /etc/sysctl.conf
+install -d -m 755 /etc/sysctl.d || return 1
+if [[ ! -e /etc/sysctl.d/91-kizaru-openvpn.conf ]]; then
+    printf '%s\n' '# KIZARU STORE VPN - OpenVPN forwarding' 'net.ipv4.ip_forward = 1' > /etc/sysctl.d/91-kizaru-openvpn.conf || return 1
+fi
+sysctl -w net.ipv4.ip_forward=1 || return 1
 cat > /etc/openvpn/tcp.ovpn <<-END
 client
 dev tun
@@ -125,8 +130,7 @@ sed -i "s|IP-ADDRESSS|$(curl -sS ifconfig.me)|g" /var/www/html/index.html
 function install_ovpn() {
 ovpn_install || return 1
 config_easy
-make_follow
-make_follow
+make_follow || return 1
 cert_ovpn
 systemctl enable openvpn
 systemctl start openvpn

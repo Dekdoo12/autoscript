@@ -8,6 +8,7 @@ User=root
 NoNewPrivileges=true
 ExecStart=/usr/bin/ws -f /usr/bin/tun.conf
 Restart=on-failure
+RestartSec=3s
 RestartPreventExitStatus=23
 LimitNPROC=10000
 LimitNOFILE=1000000

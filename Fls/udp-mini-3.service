@@ -8,6 +8,7 @@ User=root
 NoNewPrivileges=true
 ExecStart=/usr/local/kyt/udp-mini --listen-addr 127.0.0.1:7300 --max-clients 500
 Restart=on-failure
+RestartSec=5s
 RestartPreventExitStatus=23
 LimitNPROC=10000
 LimitNOFILE=1000000

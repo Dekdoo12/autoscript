@@ -25,11 +25,12 @@ units() {
         *) return 1 ;;
     esac
 }
+quota_ss() { python3 -c 'import json; print("yes" if "shadowsocks" in json.load(open("/etc/xray/.kizaru-quota-settings.json"))["quota"] else "no")' 2>/dev/null | grep -qx yes; }
 status() {
     local m=$1 u count=0 on=0
     if [[ $m == shadowsocks ]]; then
         if helper has-shadow "$CFG" >/dev/null 2>&1; then
-            if active xray && active limitshadowsocks; then echo ON; elif active xray; then echo 'ON (kuota OFF)'; else echo 'OFF (Xray mati)'; fi
+            if active xray && active xray-quota && quota_ss; then echo ON; elif active xray; then echo 'ON (kuota OFF)'; else echo 'OFF (Xray mati)'; fi
         else echo OFF; fi
         return
     fi
@@ -51,45 +52,50 @@ confirm() { local ans; read -r -p "$1 [y/N]: " ans && [[ $ans == y || $ans == Y 
 dns_rules() {
     local action=$1
     if [[ $action == on ]]; then
-        iptables -C INPUT -p udp --dport 5300 -j ACCEPT 2>/dev/null || iptables -I INPUT -p udp --dport 5300 -j ACCEPT || return 1
-        iptables -t nat -C PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300 2>/dev/null || iptables -t nat -I PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300 || return 1
+        iptables -w 5 -C INPUT -p udp --dport 5300 -j ACCEPT 2>/dev/null || iptables -w 5 -I INPUT -p udp --dport 5300 -j ACCEPT || return 1
+        iptables -w 5 -t nat -C PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300 2>/dev/null || iptables -w 5 -t nat -I PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300 || return 1
     else
-        while iptables -C INPUT -p udp --dport 5300 -j ACCEPT 2>/dev/null; do iptables -D INPUT -p udp --dport 5300 -j ACCEPT || return 1; done
-        while iptables -t nat -C PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300 2>/dev/null; do iptables -t nat -D PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300 || return 1; done
+        while iptables -w 5 -C INPUT -p udp --dport 5300 -j ACCEPT 2>/dev/null; do iptables -w 5 -D INPUT -p udp --dport 5300 -j ACCEPT || return 1; done
+        while iptables -w 5 -t nat -C PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300 2>/dev/null; do iptables -w 5 -t nat -D PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300 || return 1; done
     fi
     # Existing V5 installations may recreate redirects on boot via rc.local.
     if [[ -f /etc/rc.local ]]; then
-        sed -i -E '/^[[:space:]]*iptables -I INPUT -p udp --dport 5300 -j ACCEPT[[:space:]]*$/d; /^[[:space:]]*iptables -t nat -I PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300[[:space:]]*$/d' /etc/rc.local || return 1
+        sed -i -E '/^[[:space:]]*iptables( -w 5)? -I INPUT -p udp --dport 5300 -j ACCEPT[[:space:]]*$/d; /^[[:space:]]*iptables( -w 5)? -t nat -I PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300[[:space:]]*$/d' /etc/rc.local || return 1
     fi
     netfilter-persistent save
 }
 # Apply only protocol-specific config changes. Backup, validate, and restore on error.
 switch_config() (
-    local module=$1 mode=$2 work was_quota=0 rc=0 applied=0
+    local module=$1 mode=$2 work rc=0 applied=0
+    (cd "$ROOT" && sha256sum --strict --quiet -c Security/SHA256SUMS) || exit 1
     work=$(mktemp -d) || exit 1
     chmod 700 "$work"
     trap 'rm -rf -- "$work"' EXIT
     cp -a "$NG" "$work/nginx" || exit 1
     if [[ $module == shadowsocks ]]; then
+        exec 7>/run/lock/kizaru-xray.lock
+        flock -n 7 || { echo "Perubahan akun Xray sedang berjalan." >&2; exit 1; }
         cp -a "$CFG" "$work/xray" || exit 1
-        if [[ $mode == off ]] && grep -qE '^#!# ' /etc/shadowsocks/.shadowsocks.db 2>/dev/null; then echo 'Masih ada akun SS di database. Tidak diubah.' >&2; exit 1; fi
-        active limitshadowsocks && was_quota=1
+        if [[ $mode == off ]] && grep -qE '^(###|#!#) ' /etc/shadowsocks/.shadowsocks.db 2>/dev/null; then echo 'Masih ada akun SS di database. Tidak diubah.' >&2; exit 1; fi
         # Avoid restarting if already in the requested state.
-        if [[ $mode == on ]] && helper has-shadow "$CFG" && active xray && ((was_quota)); then exit 0; fi
+        if [[ $mode == on ]] && helper has-shadow "$CFG" && active xray; then exit 0; fi
+        if [[ $mode == off ]] && ! helper has-shadow "$CFG"; then exit 0; fi
+        /usr/local/sbin/kizaru-xray checkpoint --locked || exit 1
+        local backup_id
+        backup_id=$(bash "$ROOT/Security/backup-manager" create module-shadowsocks etc/xray/config.json etc/nginx/conf.d/xray.conf etc/systemd/system/limitshadowsocks.service etc/shadowsocks) || exit 1
+        echo "Backup modul: /var/backups/kizaru/$backup_id"
         helper shadow "$CFG" "$mode" --template "$ROOT/Cfg/config.json" && helper nginx-ss "$NG" "$mode" && /usr/local/bin/xray run -test -config "$CFG" && nginx -t || rc=1
-        if ((rc == 0)); then
-            if [[ $mode == off ]]; then systemctl disable --now limitshadowsocks || rc=1; fi
-            if ((rc == 0)); then applied=1; systemctl restart xray && systemctl reload nginx || rc=1; fi
-            if ((rc == 0)) && [[ $mode == on ]]; then systemctl enable --now limitshadowsocks || rc=1; fi
-        fi
+        if ((rc == 0)); then applied=1; systemctl restart xray && systemctl reload nginx || rc=1; fi
         if ((rc)); then
             cp -a "$work/xray" "$CFG"; cp -a "$work/nginx" "$NG"
             if ((applied)); then systemctl restart xray; systemctl reload nginx; fi
-            if ((was_quota)); then systemctl enable --now limitshadowsocks; else systemctl disable --now limitshadowsocks; fi
             echo 'Perubahan SS gagal; konfigurasi lama dipulihkan (cek status service).' >&2; exit 1
         fi
     else
         cp -a "$TUN" "$work/tun" || exit 1
+        local backup_id
+        backup_id=$(bash "$ROOT/Security/backup-manager" create module-openvpn usr/bin/tun.conf etc/nginx/conf.d/xray.conf etc/openvpn) || exit 1
+        echo "Backup modul: /var/backups/kizaru/$backup_id"
         helper tun "$TUN" "$mode" && helper nginx-ovpn "$NG" "$mode" && nginx -t || rc=1
         if ((rc == 0)); then applied=1; systemctl restart ws && systemctl reload nginx || rc=1; fi
         if ((rc)); then
@@ -104,6 +110,9 @@ install_module() (
     tmp=$(mktemp -d) || exit 1
     trap 'rm -rf -- "$tmp"' EXIT
     cd "$tmp" || exit 1
+    (cd "$ROOT" && sha256sum --strict --quiet -c Security/SHA256SUMS) || exit 1
+    source "$ROOT/Security/verify.sh" || exit 1
+    source "$ROOT/Security/upstream-auto.sh" || exit 1
     case "$m" in
         udp-mini)
             install -D -m 755 "$ROOT/Fls/udp-mini" /usr/local/kyt/udp-mini || exit 1
@@ -117,11 +126,11 @@ install_module() (
             if [[ -s /etc/slowdns/server.key ]]; then echo 'Data SlowDNS lama ditemukan; instal ulang ditolak.'; exit 1; fi
             install -m 700 "$ROOT/Cfg/slowdns.sh" "$tmp/nameserver" && "$tmp/nameserver" ;;
         noobzvpn)
-            git clone https://github.com/Ilham24022001/noobzvpn.git "$tmp/noobzvpn" && (cd "$tmp/noobzvpn" && bash install.sh) ;;
+            kizaru_fetch noobzvpn https://github.com/Ilham24022001/noobzvpn/archive/HEAD.tar.gz "$tmp/noobzvpn.tar.gz" && mkdir "$tmp/noobzvpn" && python3 "$ROOT/Security/safe-archive.py" "$tmp/noobzvpn.tar.gz" "$tmp/noobzvpn" && (cd "$tmp/noobzvpn" && bash install.sh) ;;
         udp-custom)
             if [[ -e /root/udp/udp-custom || -e /root/udp/config.json ]]; then echo 'Data UDP lama ditemukan; instal ulang ditolak.'; exit 1; fi
-            wget -q --timeout=30 --tries=2 -O "$tmp/udp-custom" 'https://drive.google.com/uc?export=download&id=1_VyhL5BILtoZZTW4rhnUiYzc4zHOsXQ8' || exit 1
-            wget -q --timeout=30 --tries=2 -O "$tmp/config.json" 'https://drive.google.com/uc?export=download&id=1_XNXsufQXzcTUVVKQoBeX5Ig0J7GngGM' || exit 1
+            kizaru_fetch udp-custom 'https://drive.google.com/uc?export=download&id=1_VyhL5BILtoZZTW4rhnUiYzc4zHOsXQ8' "$tmp/udp-custom" || exit 1
+            kizaru_fetch udp-config 'https://drive.google.com/uc?export=download&id=1_XNXsufQXzcTUVVKQoBeX5Ig0J7GngGM' "$tmp/config.json" || exit 1
             [[ $(od -An -tx1 -N4 "$tmp/udp-custom" | tr -d ' \n') == 7f454c46 ]] && python3 -m json.tool "$tmp/config.json" >/dev/null || { echo 'Unduhan UDP tidak valid; tidak dijalankan.'; exit 1; }
             install -D -m 755 "$tmp/udp-custom" /root/udp/udp-custom && install -m 600 "$tmp/config.json" /root/udp/config.json || exit 1
             cat >/etc/systemd/system/udp-custom.service <<'EOF'
@@ -133,21 +142,36 @@ Type=simple
 ExecStart=/root/udp/udp-custom server
 WorkingDirectory=/root/udp/
 Restart=always
-RestartSec=2s
+RestartSec=5s
 [Install]
 WantedBy=multi-user.target
 EOF
             systemctl daemon-reload ;;
         telegram) bash "$ROOT/Bot/kyt.sh" ;;
         api)
-            wget -q --timeout=30 --tries=2 -O "$tmp/apiserver" 'https://drive.google.com/u/4/uc?id=1N6iGa4XC_yk-81oEih9ujj2lYFU2XNpL&export=download' || exit 1
-            [[ $(od -An -tx1 -N4 "$tmp/apiserver" | tr -d ' \n') == 7f454c46 ]] || { echo 'Unduhan API bukan ELF; ditolak.'; exit 1; }
-            chmod 700 "$tmp/apiserver" && "$tmp/apiserver" apisellvpn ;;
+            local id
+            id=$(grep -Ev '^[[:space:]]*(#|$)' "$ROOT/Security/sellvpn-drive.conf") || exit 1
+            [[ $id =~ ^[A-Za-z0-9_-]{10,128}$ ]] || { echo 'ID Google Drive API tidak valid.' >&2; exit 1; }
+            kizaru_fetch apisellvpn-zip "https://drive.google.com/uc?export=download&id=$id" "$tmp/api.zip" || exit 1
+            local expected
+            expected=$(kizaru_pin apisellvpn-zip) || exit 1
+            python3 "$ROOT/Modules/sellvpn-install.py" install "$tmp/api.zip" --sha256 "$expected" ;;
         *) exit 1 ;;
     esac
 )
 enable_module() {
     local m=$1 n=${2:-1} u found=0
+    if [[ $m == api ]]; then
+        if [[ ! -s /opt/kizaru-sellvpn/api.js ]] || ! systemctl show -p ExecStart --value apisellvpn.service 2>/dev/null | grep -Fq '/opt/kizaru-sellvpn/api.js'; then
+            confirm 'Instal/migrasi API SellVPN dari ZIP Google Drive terverifikasi? API dapat berhenti sementara.' || return 1
+            install_module api; return
+        fi
+    elif [[ $m == telegram ]] && exists sellvpn; then
+        confirm "Bot reseller legacy belum terverifikasi kompatibel. Aktifkan atas risiko administrator?" || return 1
+    fi
+    if [[ $m == slowdns ]] && bash "$ROOT/Modules/firewall.sh" managed; then
+        echo 'Firewall dikelola UFW/firewalld/nftables. Atur redirect UDP 53/5300 melalui firewall tersebut; aktivasi otomatis ditolak.' >&2; return 1
+    fi
     if [[ $m == shadowsocks ]]; then
         confirm 'Xray akan restart sekali; koneksi pelanggan bisa terputus. Lanjut?' || return 1
         switch_config shadowsocks on; return
@@ -176,6 +200,9 @@ enable_module() {
 }
 disable_module() {
     local m=$1 u
+    if [[ $m == slowdns ]] && bash "$ROOT/Modules/firewall.sh" managed; then
+        echo 'Firewall dikelola UFW/firewalld/nftables. Hentikan unit dan hapus redirect melalui administrator firewall; perubahan otomatis ditolak.' >&2; return 1
+    fi
     confirm "Nonaktifkan $m? Pelanggan modul ini dapat terputus; data tidak dihapus." || return 1
     if [[ $m == shadowsocks ]]; then
         confirm 'Xray akan restart sekali; seluruh koneksi Xray bisa terputus. Lanjut?' || return 1
@@ -196,6 +223,30 @@ if [[ ${1:-} == status || ${1:-} == active ]]; then
     exit $?
 fi
 [[ $EUID == 0 ]] || { echo 'Jalankan sebagai root.'; exit 1; }
+if [[ ${1:-} == legacy-reseller || ${1:-} == legacy-reseller-restart ]]; then
+    confirm 'Bot reseller tertutup belum terintegrasi dengan backend Xray. Lanjut hanya setelah audit kompatibilitas?' || exit 1
+    mkdir -p /run/lock; exec 9>/run/lock/kizaru-modules.lock; flock -n 9 || exit 1
+    if [[ $1 == legacy-reseller-restart ]]; then systemctl try-restart sellvpn; exit $?; fi
+    (cd "$ROOT" && sha256sum --strict --quiet -c Security/SHA256SUMS) || exit 1
+    source "$ROOT/Security/verify.sh" || exit 1
+    tmp=$(mktemp -d) || exit 1; chmod 700 "$tmp"; trap 'rm -rf -- "$tmp"' EXIT
+    kizaru_fetch reseller 'https://drive.google.com/u/4/uc?id=195HHS0rLz_dYkmOpxyb2CLS63IUyq6cm&export=download' "$tmp/start" || exit 1
+    chmod 700 "$tmp/start" && "$tmp/start" nebotsell
+    exit $?
+fi
+if [[ ${1:-} == update && ${2:-} == api ]]; then
+    mkdir -p /run/lock; exec 9>/run/lock/kizaru-modules.lock; flock -n 9 || exit 1
+    confirm 'Update/migrasi API SellVPN? Jadwalkan maintenance bot; API dapat berhenti sementara.' || exit 1
+    install_module api; exit $?
+fi
+if [[ ${1:-} == backups && ${2:-} == api ]]; then
+    python3 "$ROOT/Modules/sellvpn-install.py" list; exit $?
+fi
+if [[ ${1:-} == rollback && ${2:-} == api && -n ${3:-} ]]; then
+    mkdir -p /run/lock; exec 9>/run/lock/kizaru-modules.lock; flock -n 9 || exit 1
+    confirm 'Rollback API saja? Akun pelanggan tidak dipulihkan dari backup lama.' || exit 1
+    python3 "$ROOT/Modules/sellvpn-install.py" rollback "$3"; exit $?
+fi
 if [[ ${1:-} == enable || ${1:-} == disable ]]; then
     valid "${2:-}" || exit 2
     mkdir -p /run/lock
@@ -222,10 +273,12 @@ while true; do
     [[ $choice =~ ^[1-8]$ ]] || continue
     m=${modules[choice-1]}
     echo '1.) Instal / aktifkan   2.) Nonaktifkan (simpan data)   0.) Batal'
+    [[ $m == api ]] && echo '3.) Update / migrasi API'
     read -r -p 'Pilih tindakan: ' op || exit 0
     case "$op" in
         1) n=1; if [[ $m == udp-mini ]]; then read -r -p 'Jumlah instance 1-3 [1]: ' n; n=${n:-1}; fi; "$0" enable "$m" "$n" ;;
         2) "$0" disable "$m" ;;
+        3) [[ $m == api ]] && "$0" update api ;;
         *) continue ;;
     esac
     read -r -p 'Enter untuk kembali...' _ || exit 0

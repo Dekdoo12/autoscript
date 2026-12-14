@@ -1,0 +1,61 @@
+#!/bin/bash
+set -euo pipefail
+[[ $EUID == 0 ]] || exit 1
+ROOT=/opt/kizaru-modules
+exec 9>/run/lock/kizaru-modules.lock
+flock -n 9 || { echo 'Update/modul lain sedang berjalan.' >&2; exit 1; }
+(cd "$ROOT" && sha256sum --strict --quiet -c Security/SHA256SUMS)
+for f in Fls/ws Fls/ws.service Cfg/tun.conf Modules/config.py; do
+    awk -v f="$f" '$2==f{n++} END{exit(n!=1)}' "$ROOT/Security/SHA256SUMS" || exit 1
+done
+# Preserve custom or existing active config and unit. This is an explicit repair, not an updater action.
+for f in /usr/bin/ws /usr/bin/tun.conf /etc/systemd/system/ws.service; do
+    [[ ! -L $f && ( ! -e $f || -f $f ) ]] || { echo "File khusus/link: $f; perbaiki manual." >&2; exit 1; }
+done
+work=$(mktemp -d /tmp/kizaru-ws.XXXXXXXX)
+chmod 700 "$work"
+changed=0; committed=0; active=0
+systemctl is-active --quiet ws && active=1
+paths=(usr/bin/ws usr/bin/tun.conf etc/systemd/system/ws.service)
+rollback() {
+    rc=$?; trap - EXIT INT TERM
+    if (( changed && ! committed )); then
+        echo "Perbaikan WS gagal; pemulihan file lama (backup $backup)." >&2
+        failed=0
+        for p in "${paths[@]}"; do
+            if [[ -f "$work/$p" ]]; then cp -a -- "$work/$p" "/$p" || failed=1
+            else rm -f -- "/$p" || failed=1; fi
+        done
+        systemctl daemon-reload || failed=1
+        if ((active)); then systemctl restart ws || failed=1; else systemctl stop ws || failed=1; fi
+        ((failed==0)) || echo "Rollback WS belum lengkap, gunakan console dan backup $backup." >&2
+    fi
+    rm -rf -- "$work"; exit "$rc"
+}
+trap rollback EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
+for p in "${paths[@]}"; do if [[ -f /$p ]]; then mkdir -p "$work/${p%/*}"; cp -a -- "/$p" "$work/$p"; fi; done
+# Do not alter optional OpenVPN or custom port settings on an existing VPS.
+if [[ -s /usr/bin/tun.conf ]]; then cp /usr/bin/tun.conf "$work/tun.conf"; else
+    cp "$ROOT/Cfg/tun.conf" "$work/tun.conf"
+    if ! service-manager active openvpn; then python3 "$ROOT/Modules/config.py" tun "$work/tun.conf" off; fi
+fi
+if [[ -s /etc/systemd/system/ws.service ]]; then cp /etc/systemd/system/ws.service "$work/ws.service"; else cp "$ROOT/Fls/ws.service" "$work/ws.service"; fi
+# Explicit repair replaces binary only if different, keeping the live custom unit and config.
+if ((active)) && cmp -s "$ROOT/Fls/ws" /usr/bin/ws && cmp -s "$work/tun.conf" /usr/bin/tun.conf && cmp -s "$work/ws.service" /etc/systemd/system/ws.service; then
+    echo 'WS aktif dan file sama; tidak ada restart.'; exit 0
+fi
+backup=$(kizaru-backup create ssh-ws-repair "${paths[@]}")
+changed=1
+install_atomic() {
+    local tmp; tmp=$(mktemp "${2}.kizaru.XXXXXXXX")
+    if ! install -m "$3" "$1" "$tmp" || ! mv -fT -- "$tmp" "$2"; then rm -f -- "$tmp"; return 1; fi
+}
+install_atomic "$ROOT/Fls/ws" /usr/bin/ws 755
+if [[ ! -s /usr/bin/tun.conf ]]; then install_atomic "$work/tun.conf" /usr/bin/tun.conf 644; fi
+if [[ ! -s /etc/systemd/system/ws.service ]]; then install_atomic "$work/ws.service" /etc/systemd/system/ws.service 644; fi
+systemctl daemon-reload
+if ((active)); then systemctl restart ws; else systemctl start ws; fi
+sleep 2
+systemctl is-active --quiet ws
+committed=1
+echo "WS aktif. Backup: $backup. Status enable saat boot tidak diubah."

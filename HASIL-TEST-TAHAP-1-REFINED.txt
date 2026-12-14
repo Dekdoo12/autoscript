@@ -1,0 +1,42 @@
+test_incomplete_package_stops (test_github_bootstrap.BootstrapTests.test_incomplete_package_stops) ... ok
+test_install_failed_download_stops (test_github_bootstrap.BootstrapTests.test_install_failed_download_stops) ... ok
+test_install_local_checkout (test_github_bootstrap.BootstrapTests.test_install_local_checkout) ... ok
+test_install_standalone (test_github_bootstrap.BootstrapTests.test_install_standalone) ... ok
+test_menu_cached_update_fetches (test_github_bootstrap.BootstrapTests.test_menu_cached_update_fetches) ... ok
+test_tampered_package_stops (test_github_bootstrap.BootstrapTests.test_tampered_package_stops) ... ok
+test_traversal_archive_stops (test_github_bootstrap.BootstrapTests.test_traversal_archive_stops) ... ok
+test_update_failed_download_stops (test_github_bootstrap.BootstrapTests.test_update_failed_download_stops) ... ok
+test_update_local_checkout (test_github_bootstrap.BootstrapTests.test_update_local_checkout) ... ok
+test_update_standalone (test_github_bootstrap.BootstrapTests.test_update_standalone) ... ok
+test_nginx_routes (test_modules.ConfigTests.test_nginx_routes) ... ok
+test_openvpn_ws (test_modules.ConfigTests.test_openvpn_ws) ... ok
+test_preserve_existing_vmess_account (test_modules.ConfigTests.test_preserve_existing_vmess_account) ... ok
+test_refuse_custom_ss_config (test_modules.ConfigTests.test_refuse_custom_ss_config) ... ok
+test_refuse_remove_ss_accounts (test_modules.ConfigTests.test_refuse_remove_ss_accounts) ... ok
+test_shadow_off (test_modules.ConfigTests.test_shadow_off) ... ok
+test_shadow_roundtrip (test_modules.ConfigTests.test_shadow_roundtrip) ... ok
+test_status_with_mock_systemctl (test_modules.ConfigTests.test_status_with_mock_systemctl) ... ok
+test_backup_restore_and_integrity (test_security.SecurityTests.test_backup_restore_and_integrity) ... ok
+test_missing_pin_does_not_download (test_security.SecurityTests.test_missing_pin_does_not_download) ... ok
+test_release_manifest (test_security.SecurityTests.test_release_manifest) ... ok
+test_safe_archive_and_link_rejection (test_security.SecurityTests.test_safe_archive_and_link_rejection) ... ok
+test_update_rollback_service_sequence (test_security.SecurityTests.test_update_rollback_service_sequence) ... ok
+test_verified_download_and_mismatch (test_security.SecurityTests.test_verified_download_and_mismatch) ... ok
+test_backup_manifest_cannot_omit_payload (test_security_refined.RefinedTests.test_backup_manifest_cannot_omit_payload) ... ok
+test_duplicate_digest (test_security_refined.RefinedTests.test_duplicate_digest) ... ok
+test_failed_download_even_if_bytes_match (test_security_refined.RefinedTests.test_failed_download_even_if_bytes_match) ... ok
+test_geo_filename (test_security_refined.RefinedTests.test_geo_filename) ... ok
+test_git_failure_no_install (test_security_refined.RefinedTests.test_git_failure_no_install) ... ok
+test_invalid_pin_no_fallback (test_security_refined.RefinedTests.test_invalid_pin_no_fallback) ... ok
+test_unknown_source (test_security_refined.RefinedTests.test_unknown_source) ... ok
+test_xray_digest (test_security_refined.RefinedTests.test_xray_digest) ... ok
+
+----------------------------------------------------------------------
+Ran 32 tests in 18.318s
+
+OK
+
+Syntax Bash: 11/11 OK
+Manifest: 120 entries OK
+Cdy/menu.zip: identical to input ZIP
+Live VPS / network verification: NOT TESTED

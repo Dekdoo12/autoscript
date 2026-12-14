@@ -1,4 +1,5 @@
 #!/bin/bash
+source /opt/kizaru-modules/Modules/net-client.sh || exit 1
 # //====================================================
 # //	System Request:Debian 10/Ubuntu 20+
 # //	Author:	Newbie Store
@@ -8,7 +9,7 @@
 # //====================================================
 # // font color configuration | NEWBIE VPN AUTOSCRIPT
 red() { echo -e "\\033[32;1m${*}\\033[0m"; }
-IP=$(curl -s ipv4.icanhazip.com)
+IP=$(kizaru_ip)
 HOST="$(cat /etc/xray/domain)"
 DATEVPS=$(date +"%d-%B-%Y")
 ISPVPS=$(cat /etc/xray/isp)
