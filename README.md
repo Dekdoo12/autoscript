@@ -1,3 +1,7 @@
+# V5 Installer & Xray Recovery (testing)
+
+Versi perbaikan installer dengan pemeriksaan Xray langsung, recovery instalasi parsial dan log permanen. Baca **PERBAIKAN-INSTALL-XRAY.md** terlebih dahulu. Status: testing, bukan Stable. Tahap 7 tidak diaktifkan kembali.
+
 # KIZARU STORE VPN — V5 Selective Rollback (Tahap 2–6, build testing)
 
 **Baca `ROLLBACK-TAHAP-1-7.md` terlebih dahulu.** Basis versi tahap 6: integrasi tahap 7 dilepas; gate backup dan prefetch tahap 1 disederhanakan. Helper integritas, backup rollback dan perlindungan akun yang masih dibutuhkan tahap 2–6 tetap ada. Sebagian perbaikan keamanan independen RC1 dipertahankan. Dokumen tahap historis di bawah bukan petunjuk yang berlaku jika berbeda dengan dokumen rollback.

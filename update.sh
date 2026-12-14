@@ -34,7 +34,7 @@ with tarfile.open(sys.argv[1], 'r:gz') as t:
     if len(roots)!=1 or total>1024**3: raise SystemExit('Invalid archive size/root')
 PYSAFE
         tar -xzf "$V5_FETCH_DIR/source.tar.gz" -C "$V5_FETCH_DIR/source" --strip-components=1 --no-same-owner --no-same-permissions
-        for f in v5.sh update.sh Security/SHA256SUMS Security/verify.sh Security/upstream-auto.sh Security/acme.allowed_signers Security/upstream.sha256 Security/backup-manager Security/safe-archive.py Security/legacy-zip.py Modules/network.py Modules/firewall.sh Modules/resource.py Cfg/nginx.conf Cfg/haproxy.cfg Fls/bbr.sh Modules/deploy.sh Modules/service-manager Modules/config.py Modules/account-status.sh Cdy/menu.zip Cfg/config.json Cfg/xray.conf Cfg/tun.conf Cfg/slowdns.sh Cfg/m-noobz Fls/ssh-sessions.py Fls/ssh-profile.py Fls/ssh-ws-repair Fls/ws Fls/ws.service Fls/limit.sh Fls/xray-backend.py Fls/xray-quota.service Fls/limit-ip Fls/vmess Fls/vless Fls/trojan Fls/shadowsocks Fls/udp-mini Fls/udp-mini-1.service Fls/udp-mini-2.service Fls/udp-mini-3.service Fls/limitvmess.service Fls/limitvless.service Fls/limittrojan.service Fls/limitshadowsocks.service Vpn/openvpn Vpn/vpn.zip Bot/kyt.sh Bot/bot.zip Bot/kyt.zip; do
+        for f in v5.sh update.sh Security/SHA256SUMS Security/verify.sh Security/upstream-auto.sh Security/acme.allowed_signers Security/upstream.sha256 Security/backup-manager Security/safe-archive.py Security/legacy-zip.py Modules/install-recovery.py Modules/xray-start.sh Modules/network.py Modules/firewall.sh Modules/resource.py Cfg/nginx.conf Cfg/haproxy.cfg Fls/bbr.sh Modules/deploy.sh Modules/service-manager Modules/config.py Modules/account-status.sh Cdy/menu.zip Cfg/config.json Cfg/xray.conf Cfg/tun.conf Cfg/slowdns.sh Cfg/m-noobz Fls/ssh-sessions.py Fls/ssh-profile.py Fls/ssh-ws-repair Fls/ws Fls/ws.service Fls/limit.sh Fls/xray-backend.py Fls/xray-quota.service Fls/limit-ip Fls/vmess Fls/vless Fls/trojan Fls/shadowsocks Fls/udp-mini Fls/udp-mini-1.service Fls/udp-mini-2.service Fls/udp-mini-3.service Fls/limitvmess.service Fls/limitvless.service Fls/limittrojan.service Fls/limitshadowsocks.service Vpn/openvpn Vpn/vpn.zip Bot/kyt.sh Bot/bot.zip Bot/kyt.zip; do
             if [[ ! -s "$V5_FETCH_DIR/source/$f" ]]; then
                 echo "Paket GitHub tidak lengkap: $f. Operasi dibatalkan." >&2; exit 1
             fi
@@ -59,7 +59,7 @@ V5_LOCAL_MENU="$V5_ROOT/Cdy/menu.zip"
 if [[ -e /usr/local/sbin/kizaru-account-api || -e /usr/local/sbin/kizaru-bot-sync || -e /usr/local/sbin/kizaru-info ]]; then
     echo 'Tahap 7 sudah terpasang; downgrade otomatis tidak didukung. Gunakan VPS testing bersih atau snapshot pra-tahap-7.' >&2; exit 1
 fi
-if [[ ! -s /etc/xray/config.json ]] || ! command -v menu >/dev/null 2>&1; then
+if [[ -e /var/lib/kizaru-install/in-progress && ! -e /var/lib/kizaru-install/complete ]] || [[ ! -s /etc/xray/config.json ]] || ! command -v menu >/dev/null 2>&1; then
     echo 'Instalasi belum lengkap; updater tidak dapat dipakai untuk melanjutkan installer gagal.' >&2; exit 1
 fi
 PASS="HeyHeyMauDecryptYaAwokawok"
