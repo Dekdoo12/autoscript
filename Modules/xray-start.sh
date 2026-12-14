@@ -17,7 +17,7 @@ kizaru_xray_paths() {
 }
 kizaru_xray_test() {
     /usr/local/bin/xray version || return 1
-    runuser -u www-data -- env XRAY_LOCATION_ASSET=/usr/local/share/xray /usr/local/bin/xray run -test -config /etc/xray/config.json
+    runuser -u www-data -- env XRAY_LOCATION_ASSET=/usr/local/share/xray /usr/local/bin/xray run -test -format=json -config /etc/xray/config.json
 }
 kizaru_xray_diagnostics() {
     systemctl status xray --no-pager -l >&2 || true

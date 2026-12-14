@@ -426,11 +426,11 @@ function fetch_core_assets(){
 kizaru_repair_private_api() {
     local candidate backup
     /usr/bin/python3 "$V5_ROOT/Modules/install-recovery.py" /etc/xray/config.json || return 1
-    candidate=$(mktemp /etc/xray/.api-repair.XXXXXXXX) || return 1
+    candidate=$(mktemp /etc/xray/.api-repair.XXXXXXXX.json) || return 1
     if ! (cp /etc/xray/config.json "$candidate" &&
         /usr/bin/python3 "$V5_ROOT/Fls/xray-backend.py" prepare-config "$candidate" &&
         chown root:www-data "$candidate" && chmod 640 "$candidate" &&
-        runuser -u www-data -- env XRAY_LOCATION_ASSET=/usr/local/share/xray /usr/local/bin/xray run -test -config "$candidate"); then
+        runuser -u www-data -- env XRAY_LOCATION_ASSET=/usr/local/share/xray /usr/local/bin/xray run -test -format=json -config "$candidate"); then
         rm -f "$candidate"; return 1
     fi
     if cmp -s /etc/xray/config.json "$candidate"; then rm -f "$candidate"; return 0; fi
@@ -465,7 +465,7 @@ install -m 644 "$V5_PREFETCH/geoip" /usr/local/share/xray/geoip.dat || return 1
 chmod 644 /usr/local/share/xray/geoip.dat
 if [[ ! -s /etc/xray/config.json ]]; then
     local candidate
-    candidate=$(mktemp /etc/xray/.install-config.XXXXXXXX) || return 1
+    candidate=$(mktemp /etc/xray/.install-config.XXXXXXXX.json) || return 1
     if ! (cp "$V5_ROOT/Cfg/config.json" "$candidate" &&
         /usr/bin/python3 "$V5_ROOT/Modules/config.py" shadow "$candidate" off --template "$V5_ROOT/Cfg/config.json" &&
         /usr/bin/python3 "$V5_ROOT/Fls/xray-backend.py" prepare-config "$candidate" &&
@@ -513,7 +513,7 @@ CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
 Environment=XRAY_LOCATION_ASSET=/usr/local/share/xray
-ExecStartPre=/usr/local/bin/xray run -test -config /etc/xray/config.json
+ExecStartPre=/usr/local/bin/xray run -test -format=json -config /etc/xray/config.json
 ExecStart=/usr/local/bin/xray run -config /etc/xray/config.json
 Restart=on-failure
 RestartSec=5s

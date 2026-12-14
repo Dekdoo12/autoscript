@@ -465,7 +465,7 @@ class Backend:
     def validate(self,text):
         parse_config(text); accounts(text)
         with tempfile.NamedTemporaryFile(mode='w',suffix='.json',dir=self.cfg.parent) as f:
-            f.write(text); f.flush(); self.run(XRAY,'run','-test','-config',f.name,timeout=30)
+            f.write(text); f.flush(); self.run(XRAY,'run','-test','-format=json','-config',f.name,timeout=30)
     def generation(self):
         value=self.run('systemctl','show','-p','InvocationID','--value','xray').strip()
         if not re.fullmatch(r'[a-fA-F0-9]{32}',value) or set(value)=={'0'}: raise RuntimeError('Identitas proses Xray tidak tersedia')
