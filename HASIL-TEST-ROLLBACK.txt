@@ -1,8 +1,8 @@
-KIZARU STORE VPN — Tahap 7 refined
-Command: SELLVPN_SOURCE=<extracted API source> SELLVPN_ZIP=<release API ZIP> PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s Tests -v
-Bot source reference: botvpnv4.zip (read-only)
-Result: 162/162, no skipped. Node HTTP test uses real localhost HTTP, mock backend. No VPS or live Google Drive tests.
-
+Selective rollback test result (local; no VPS installer run)
+Python 3.13.5
+Manifest:
+129 Security/SHA256SUMS
+All manifest checks passed.
 test_incomplete_package_stops (test_github_bootstrap.BootstrapTests.test_incomplete_package_stops) ... ok
 test_install_failed_download_stops (test_github_bootstrap.BootstrapTests.test_install_failed_download_stops) ... ok
 test_install_local_checkout (test_github_bootstrap.BootstrapTests.test_install_local_checkout) ... ok
@@ -13,22 +13,6 @@ test_traversal_archive_stops (test_github_bootstrap.BootstrapTests.test_traversa
 test_update_failed_download_stops (test_github_bootstrap.BootstrapTests.test_update_failed_download_stops) ... ok
 test_update_local_checkout (test_github_bootstrap.BootstrapTests.test_update_local_checkout) ... ok
 test_update_standalone (test_github_bootstrap.BootstrapTests.test_update_standalone) ... ok
-test_account_add_renew_lock_unlock_delete_shared_dynamic (test_integration_stage7.AccountTests.test_account_add_renew_lock_unlock_delete_shared_dynamic) ... ok
-test_input_validation_and_license_failure (test_integration_stage7.AccountTests.test_input_validation_and_license_failure) ... ok
-test_legacy_fields (test_integration_stage7.AccountTests.test_legacy_fields) ... ok
-test_other_protocol_exports_and_legacy_order (test_integration_stage7.AccountTests.test_other_protocol_exports_and_legacy_order) ... ok
-test_rpc_failure_rolls_back_exports (test_integration_stage7.AccountTests.test_rpc_failure_rolls_back_exports) ... ok
-test_ssh_guard_and_trial_expiry_fingerprint (test_integration_stage7.AccountTests.test_ssh_guard_and_trial_expiry_fingerprint) ... ok
-test_trial_scheduler_failure_rolls_back (test_integration_stage7.AccountTests.test_trial_scheduler_failure_rolls_back) ... ok
-test_bot_sync_preserves_existing_admin_and_rollback (test_integration_stage7.BotTests.test_bot_sync_preserves_existing_admin_and_rollback) ... ok
-test_bridge_passes_literal_shell_metacharacters (test_integration_stage7.BotTests.test_bridge_passes_literal_shell_metacharacters) ... ok
-test_payload_verified_and_no_credentials_or_binary_overlay (test_integration_stage7.BotTests.test_payload_verified_and_no_credentials_or_binary_overlay) ... ok
-test_stage7_scope (test_integration_stage7.BotTests.test_stage7_scope) ... ok
-test_cache_ttl_and_exact_license (test_integration_stage7.CacheTests.test_cache_ttl_and_exact_license) ... ok
-test_license_expiry_and_ambiguity (test_integration_stage7.CacheTests.test_license_expiry_and_ambiguity) ... ok
-test_monitor_local_only (test_integration_stage7.CacheTests.test_monitor_local_only) ... ok
-test_negative_cache_no_stale_authorization (test_integration_stage7.CacheTests.test_negative_cache_no_stale_authorization) ... ok
-test_timeout_shell_wrapper (test_integration_stage7.CacheTests.test_timeout_shell_wrapper) ... ok
 test_nginx_routes (test_modules.ConfigTests.test_nginx_routes) ... ok
 test_openvpn_ws (test_modules.ConfigTests.test_openvpn_ws) ... ok
 test_preserve_existing_vmess_account (test_modules.ConfigTests.test_preserve_existing_vmess_account) ... ok
@@ -97,30 +81,13 @@ test_git_failure_no_install (test_security_refined.RefinedTests.test_git_failure
 test_invalid_pin_no_fallback (test_security_refined.RefinedTests.test_invalid_pin_no_fallback) ... ok
 test_unknown_source (test_security_refined.RefinedTests.test_unknown_source) ... ok
 test_xray_digest (test_security_refined.RefinedTests.test_xray_digest) ... ok
-test_bad_hash_and_health_failure_rollback (test_sellvpn_refined.ArchiveTests.test_bad_hash_and_health_failure_rollback) ... Rotasi Xray sudah dikelola sistem; tidak menambah rule duplikat. Pastikan kedua log access/error tercakup.
-fixture
-fixture
-fixture
-Backup API: 20261214T032329Z-_45azty4
-ok
-test_corrupt_backup_rejected_before_restore (test_sellvpn_refined.ArchiveTests.test_corrupt_backup_rejected_before_restore) ... ok
-test_install_and_explicit_rollback_preserve_state (test_sellvpn_refined.ArchiveTests.test_install_and_explicit_rollback_preserve_state) ... Backup API: 20261214T032329Z-k59f0xol
-ok
-test_key_from_running_process_preserved (test_sellvpn_refined.ArchiveTests.test_key_from_running_process_preserved) ... ok
-test_scope_menu_and_git_commands_unchanged (test_sellvpn_refined.ArchiveTests.test_scope_menu_and_git_commands_unchanged) ... ok
-test_traversal_duplicate_and_symlink_rejected (test_sellvpn_refined.ArchiveTests.test_traversal_duplicate_and_symlink_rejected) ... /usr/lib/python3.13/zipfile/__init__.py:1642: UserWarning: Duplicate name: 'root/api.js'
-  return self._open_to_write(zinfo, force_zip64=force_zip64)
-ok
-test_actual_http_contract_mock_backend (test_sellvpn_refined.BridgeTests.test_actual_http_contract_mock_backend) ... ok
-test_all_protocols_create_json_and_suffix (test_sellvpn_refined.BridgeTests.test_all_protocols_create_json_and_suffix) ... ok
-test_bot_source_endpoints_and_schema (test_sellvpn_refined.BridgeTests.test_bot_source_endpoints_and_schema) ... ok
-test_create_requires_license_before_change (test_sellvpn_refined.BridgeTests.test_create_requires_license_before_change) ... ok
-test_invalid_parameters_and_limits (test_sellvpn_refined.BridgeTests.test_invalid_parameters_and_limits) ... ok
-test_lock_unlock_and_delete_locked_no_reactivation (test_sellvpn_refined.BridgeTests.test_lock_unlock_and_delete_locked_no_reactivation) ... ok
-test_renew_and_ip_preserve_fractional_usage (test_sellvpn_refined.BridgeTests.test_renew_and_ip_preserve_fractional_usage) ... ok
-test_rpc_failure_restores_db_and_export (test_sellvpn_refined.BridgeTests.test_rpc_failure_restores_db_and_export) ... ok
-test_ssh_adapter_preserves_managed_boundary_and_trial_limit (test_sellvpn_refined.BridgeTests.test_ssh_adapter_preserves_managed_boundary_and_trial_limit) ... ok
-test_trial_schedule_and_rollback (test_sellvpn_refined.BridgeTests.test_trial_schedule_and_rollback) ... ok
+test_backup_optional_and_no_early_prefetch (test_selective_rollback.SelectiveRollback.test_backup_optional_and_no_early_prefetch) ... ok
+test_no_legacy_service_activation (test_selective_rollback.SelectiveRollback.test_no_legacy_service_activation) ... ok
+test_no_stage7_runtime (test_selective_rollback.SelectiveRollback.test_no_stage7_runtime) ... ok
+test_order_and_minimum_dependency (test_selective_rollback.SelectiveRollback.test_order_and_minimum_dependency) ... ok
+test_retain_stage8_template_rotation (test_selective_rollback.SelectiveRollback.test_retain_stage8_template_rotation) ... ok
+test_ssl_failure_restores_active_proxy_mock (test_selective_rollback.SelectiveRollback.test_ssl_failure_restores_active_proxy_mock) ... ok
+test_updater_rejects_partial_and_downgrade (test_selective_rollback.SelectiveRollback.test_updater_rejects_partial_and_downgrade) ... ok
 test_cron_one_minute_preserves_entered_limit (test_ssh_stage2.IntegrationTests.test_cron_one_minute_preserves_entered_limit) ... ok
 test_menu_archive_syntax (test_ssh_stage2.IntegrationTests.test_menu_archive_syntax) ... ok
 test_stock_profiles_only (test_ssh_stage2.IntegrationTests.test_stock_profiles_only) ... ok
@@ -159,8 +126,10 @@ test_partial_rpc_failure_rolls_back (test_xray_dynamic.TransactionTests.test_par
 test_reuse_same_generation_forces_restart (test_xray_dynamic.TransactionTests.test_reuse_same_generation_forces_restart) ... Username memiliki counter/sesi generasi lama; restart tervalidasi diperlukan.
 ok
 test_strict_manual_removal (test_xray_dynamic.TransactionTests.test_strict_manual_removal) ... ok
-test_strict_quota_uses_restart (test_xray_dynamic.TransactionTests.test_strict_quota_uses_restart) ... API SellVPN aktif; port 5888 dan AUTH_KEY dipertahankan.
-Rollback API selesai; backup versi sebelumnya: 20261214T032329Z-di_tgwu2
+test_strict_quota_uses_restart (test_xray_dynamic.TransactionTests.test_strict_quota_uses_restart) ... Rotasi Xray sudah dikelola sistem; tidak menambah rule duplikat. Pastikan kedua log access/error tercakup.
+fixture
+fixture
+fixture
 Xray vmess/alice locked: QUOTA 20/10
 ok
 test_unlock_does_not_double_count (test_xray_dynamic.TransactionTests.test_unlock_does_not_double_count) ... ok
@@ -193,6 +162,6 @@ test_update_does_not_restart_core (test_xray_stage3.BackendTests.test_update_doe
 test_validation_failure_does_not_mutate (test_xray_stage3.BackendTests.test_validation_failure_does_not_mutate) ... ok
 
 ----------------------------------------------------------------------
-Ran 162 tests in 21.705s
+Ran 137 tests in 21.906s
 
 OK

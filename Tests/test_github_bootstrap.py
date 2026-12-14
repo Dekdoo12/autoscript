@@ -62,7 +62,7 @@ exit 5
             if mode == 'local':
                 (launcher/'Security/verify.sh').write_text(':\n')
                 manifest(launcher)
-            env = dict(os.environ,PATH=str(fakebin)+':'+os.environ['PATH'],MARKER=str(marker),CALLED=str(called),MOCK_ARCHIVE=str(archive),FAIL_DOWNLOAD='1' if mode=='failure' else '0')
+            env = dict(os.environ,KIZARU_INSTALL_LOG_ACTIVE='1',PATH=str(fakebin)+':'+os.environ['PATH'],MARKER=str(marker),CALLED=str(called),MOCK_ARCHIVE=str(archive),FAIL_DOWNLOAD='1' if mode=='failure' else '0')
             p = subprocess.run(['bash',str(script),'test-arg'],env=env,cwd=d,capture_output=True,text=True,timeout=10)
             if mode in ('failure','missing','tampered','traversal'):
                 self.assertNotEqual(p.returncode,0,p.stdout+p.stderr)

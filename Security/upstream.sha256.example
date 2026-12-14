@@ -11,5 +11,3 @@
 # apisellvpn      original Google Drive binary URL (see Modules/service-manager)
 # gotop           optional; URL derived from latest upstream release as in original
 # Never pin a file merely because it downloaded successfully.
-
-# reseller: opaque reseller installer (only after independent verification)

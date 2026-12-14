@@ -8,9 +8,6 @@ OS=$(grep -E '^ID=' /etc/os-release | cut -d '=' -f 2 | tr -d '"')
 VERSION=$(grep -E '^VERSION_ID=' /etc/os-release | cut -d '=' -f 2 | tr -d '"')
  # Never remove package-manager database or locks.
 (cd /opt/kizaru-modules && sha256sum --strict --quiet -c Security/SHA256SUMS) || exit 1
-if [[ -e /usr/bin/kyt || -e /usr/bin/kyt_env || -e /etc/systemd/system/kyt.service ]]; then
-    echo "Bot sudah terpasang. Jalankan kizaru-bot-sync apply dari terminal." >&2; exit 1
-fi
 # Fungsi untuk instalasi tanpa virtual environment
 install_without_env() {
     echo "Sistem tidak mendukung virtual environment. Melanjutkan instalasi tanpa venv."
@@ -22,18 +19,19 @@ rm -rf kyt >/dev/null
 rm kyt.* >/dev/null
 rm -rf bot >/dev/null
 rm bot.* >/dev/null
+rm *.session >/dev/null
 apt update -y && apt upgrade -y
 apt install neofetch -y
 apt install -y python3 python3-pip git
 cd /usr/bin
 if [[ -s /opt/kizaru-modules/Bot/bot.zip ]]; then cp /opt/kizaru-modules/Bot/bot.zip . || return 1; else echo "Arsip bot terverifikasi tidak tersedia" >&2; return 1; fi
-unzip -o bot.zip || return 1
+unzip bot.zip
 chmod +x bot/*
 mv bot/* /usr/bin
 rm -rf bot.zip
 clear
 if [[ -s /opt/kizaru-modules/Bot/kyt.zip ]]; then cp /opt/kizaru-modules/Bot/kyt.zip . || return 1; else echo "Arsip bot terverifikasi tidak tersedia" >&2; return 1; fi
-unzip -o kyt.zip || return 1
+unzip kyt.zip
 pip3 install -r kyt/requirements.txt
 }
 
@@ -51,15 +49,16 @@ rm -rf kyt >/dev/null
 rm kyt.* >/dev/null
 rm -rf bot >/dev/null
 rm bot.* >/dev/null
+rm *.session >/dev/null
     python3 -m venv kyt_env
     source kyt_env/bin/activate
     if [[ -s /opt/kizaru-modules/Bot/bot.zip ]]; then cp /opt/kizaru-modules/Bot/bot.zip . || return 1; else echo "Arsip bot terverifikasi tidak tersedia" >&2; return 1; fi
-    unzip -o bot.zip || return 1
+    unzip bot.zip
     chmod +x bot/*
     mv bot/* /usr/bin
     rm -rf bot.zip
     if [[ -s /opt/kizaru-modules/Bot/kyt.zip ]]; then cp /opt/kizaru-modules/Bot/kyt.zip . || return 1; else echo "Arsip bot terverifikasi tidak tersedia" >&2; return 1; fi
-    unzip -o kyt.zip || return 1
+    unzip kyt.zip
     pip install --upgrade pip
     pip install -r kyt/requirements.txt
     deactivate
@@ -91,8 +90,6 @@ echo -e "${grenbo}[*] Info ID Telegram : @MissRose_bot , perintah /info${NC}"
 echo -e "\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
 read -e -p "[*] Input your Bot Token : " bottoken
 read -e -p "[*] Input Your ID Telegram :" admin
-[[ $bottoken =~ ^[0-9]+:[A-Za-z0-9_-]+$ && $admin =~ ^[0-9]+$ ]] || { echo "Token/ID tidak valid" >&2; exit 1; }
-umask 077
 echo -e BOT_TOKEN='"'$bottoken'"' >> /usr/bin/kyt/var.txt
 echo -e ADMIN='"'$admin'"' >> /usr/bin/kyt/var.txt
 echo -e DOMAIN='"'$domain'"' >> /usr/bin/kyt/var.txt

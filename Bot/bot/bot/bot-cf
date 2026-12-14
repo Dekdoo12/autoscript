@@ -1,5 +1,4 @@
 #!/bin/bash
-source /opt/kizaru-modules/Modules/net-client.sh || exit 1
 Green="\e[92;1m"
 RED="\033[1;31m"
 YELLOW="\033[33m"
@@ -8,7 +7,7 @@ FONT="\033[0m"
 GREENBG="\033[42;37m"
 REDBG="\033[41;37m"
 NC='\e[0m'
-MYIP=$(kizaru_ip);
+MYIP=$(curl -4 -fsS --connect-timeout 10 --max-time 30 https://ipv4.icanhazip.com);
 clear
 echo ""
 echo ""

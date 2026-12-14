@@ -536,7 +536,7 @@ class Backend:
             for p,content in changes.items():
                 if content is None: p.unlink(missing_ok=True)
                 elif isinstance(content,str) and content==read(p) and p.exists(): continue
-                else: atomic(p,content,mode=0o644 if p.parent==self.path('var/www/html') else 0o600)
+                else: atomic(p,content)
             if restart:
                 restarted=True
                 if reload_units: self.run('systemctl','daemon-reload',timeout=45)
@@ -571,21 +571,11 @@ class Backend:
     def match_db(line,u,casefold=False):
         parts=line.split(); return len(parts)>=2 and parts[0] in PROTO and (parts[1].casefold()==u.casefold() if casefold else parts[1]==u)
     def record(self,p,u,expiry,secret,quota,ip):
-        return f'### {u} {expiry} {secret} {format(quota,"f") if hasattr(quota,"as_tuple") else quota} {ip}'
-    def recorded_quota(self,p,u):
-        # Preserve fractional SellVPN quotas when menu only edits expiry/IP. Keep the real byte cap authoritative.
-        from decimal import Decimal, InvalidOperation
-        cap=number(self.cap(p,u)); rows=[line.split() for line in read(self.db(p)).splitlines() if self.match_db(line,u)]
-        if len(rows)==1 and len(rows[0])==6 and re.fullmatch(r'[0-9]+(?:\.[0-9]+)?',rows[0][4]):
-            try:
-                q=Decimal(rows[0][4])
-                if int(q*1024**3)==cap:return q
-            except (InvalidOperation,ValueError,OverflowError):pass
-        return Decimal(cap)/Decimal(1024**3)
+        return f'### {u} {expiry} {secret} {quota} {ip}'
     def limit_changes(self,p,u,quota,ip):
         if not (0<=quota<=10**9 and 0<=ip<=100000): raise ValueError('Limit tidak valid')
-        return {self.cap(p,u):str(int(quota*1024**3))+'\n' if quota else None,self.ipcap(p,u):str(ip)+'\n' if ip else None}
-    def add(self,p,u,expiry,secret,quota,ip,recover=False,extra_changes=None):
+        return {self.cap(p,u):str(quota*1024**3)+'\n' if quota else None,self.ipcap(p,u):str(ip)+'\n' if ip else None}
+    def add(self,p,u,expiry,secret,quota,ip,recover=False):
         valid_user(u); date(expiry); text=self.config(); data=accounts(text)
         if any(str(c.get('email','')).casefold()==u.casefold() for i in parse_config(text).get('inbounds',[]) for c in i.get('settings',{}).get('clients',[])) or any(self.match_db(row,u,casefold=True) for row in read(self.path('etc/xray/.lock.db')).splitlines()): raise ValueError('Username sudah terdaftar/terkunci')
         new=add_client(text,p,u,expiry,secret)
@@ -593,18 +583,13 @@ class Backend:
         # New account or recovery must not reuse previous counter baseline.
         if recover:
             path=self.path('etc/xray/.userall.db'); changes[path]=''.join(x for x in read(path).splitlines(keepends=True) if x.split()[:3]!=[MARK[p],u,secret])
-        if extra_changes:
-            # Only per-account legacy web export paths from the root-only adapter.
-            allowed={self.path(f'var/www/html/{name}-{u}.txt') for name in ((p,) if p!='shadowsocks' else ('sodosokws','sodosokgrpc'))}
-            if not set(extra_changes)<=allowed or set(extra_changes)&set(changes): raise ValueError('Export path tidak valid')
-            changes.update(extra_changes)
         self.transaction(new,changes,reset_keys=[(p,u)])
     def renew(self,p,u,expected,expiry,quota=None,ip=None):
         text=self.config(); key=p,valid_user(u); data=accounts(text); date(expiry)
         if key not in data or data[key][0][1]!=expected: raise ValueError('Akun berubah; buka ulang menu')
         secret=data[key][0][2]; changes={}
         if quota is not None: changes.update(self.limit_changes(p,u,quota,ip))
-        else: quota=self.recorded_quota(p,u); ip=number(self.ipcap(p,u))
+        else: quota=number(self.cap(p,u))//1024**3; ip=number(self.ipcap(p,u))
         changes[self.db(p)]=self.db_replace(p,u,self.record(p,u,expiry,secret,quota,ip))
         self.transaction(change(text,[key],expiry),changes)
     def set_limit(self,p,u,kind,value):
@@ -614,7 +599,7 @@ class Backend:
             rows=[x.split() for x in read(self.path('etc/xray/.lock.db')).splitlines() if x.split()[:2]==[MARK[p],u]]
             if len(rows)!=1 or len(rows[0])!=4: raise ValueError('Akun tidak ditemukan')
             _,_,expiry,secret=rows[0]
-        quota=self.recorded_quota(p,u); ip=number(self.ipcap(p,u))
+        quota=number(self.cap(p,u))//1024**3; ip=number(self.ipcap(p,u))
         if kind=='quota': quota=value
         else: ip=value
         changes=self.limit_changes(p,u,quota,ip)

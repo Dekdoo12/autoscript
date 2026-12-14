@@ -1,5 +1,4 @@
 #!/bin/bash
-source /opt/kizaru-modules/Modules/net-client.sh || exit 1
 # My Telegram : https://t.me/newbielearning
 # ==========================================
 # Color
@@ -17,7 +16,7 @@ KEY=$(rep -E "^#bot# " "/etc/bot/.bot.db" | cut -d ' ' -f 2)
 export TIME="10"
 export URL="https://api.telegram.org/bot$KEY/sendMessage"
 clear
-IP=$(kizaru_ip)
+IP=$(curl -sS ipv4.icanhazip.com)
 domain=$(cat /etc/xray/domain)
 date=$(date +"%Y-%m-%d")
 clear

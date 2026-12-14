@@ -1,3 +1,0 @@
-#!/bin/bash
-# Stage 7: all Xray account operations share the transaction backend.
-exec /usr/local/sbin/kizaru-account-api --legacy bot-unlock-ss

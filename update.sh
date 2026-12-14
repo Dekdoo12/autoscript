@@ -34,7 +34,7 @@ with tarfile.open(sys.argv[1], 'r:gz') as t:
     if len(roots)!=1 or total>1024**3: raise SystemExit('Invalid archive size/root')
 PYSAFE
         tar -xzf "$V5_FETCH_DIR/source.tar.gz" -C "$V5_FETCH_DIR/source" --strip-components=1 --no-same-owner --no-same-permissions
-        for f in v5.sh update.sh Security/SHA256SUMS Security/verify.sh Security/upstream-auto.sh Security/acme.allowed_signers Security/upstream.sha256 Security/backup-manager Security/safe-archive.py Security/legacy-zip.py Modules/network.py Modules/firewall.sh Modules/resource.py Modules/info.py Modules/net-client.sh Modules/account-api.py Modules/sellvpn-install.py Security/sellvpn-drive.conf Modules/account-templates.json Modules/bot-ssh.py Modules/bot-sync.py Cfg/nginx.conf Cfg/haproxy.cfg Fls/bbr.sh Modules/deploy.sh Modules/service-manager Modules/config.py Modules/account-status.sh Cdy/menu.zip Cfg/config.json Cfg/xray.conf Cfg/tun.conf Cfg/slowdns.sh Cfg/m-noobz Fls/ssh-sessions.py Fls/ssh-profile.py Fls/ssh-ws-repair Fls/ws Fls/ws.service Fls/limit.sh Fls/xray-backend.py Fls/xray-quota.service Fls/limit-ip Fls/vmess Fls/vless Fls/trojan Fls/shadowsocks Fls/udp-mini Fls/udp-mini-1.service Fls/udp-mini-2.service Fls/udp-mini-3.service Fls/limitvmess.service Fls/limitvless.service Fls/limittrojan.service Fls/limitshadowsocks.service Vpn/openvpn Vpn/vpn.zip Bot/kyt.sh Bot/bot.zip Bot/kyt.zip; do
+        for f in v5.sh update.sh Security/SHA256SUMS Security/verify.sh Security/upstream-auto.sh Security/acme.allowed_signers Security/upstream.sha256 Security/backup-manager Security/safe-archive.py Security/legacy-zip.py Modules/network.py Modules/firewall.sh Modules/resource.py Cfg/nginx.conf Cfg/haproxy.cfg Fls/bbr.sh Modules/deploy.sh Modules/service-manager Modules/config.py Modules/account-status.sh Cdy/menu.zip Cfg/config.json Cfg/xray.conf Cfg/tun.conf Cfg/slowdns.sh Cfg/m-noobz Fls/ssh-sessions.py Fls/ssh-profile.py Fls/ssh-ws-repair Fls/ws Fls/ws.service Fls/limit.sh Fls/xray-backend.py Fls/xray-quota.service Fls/limit-ip Fls/vmess Fls/vless Fls/trojan Fls/shadowsocks Fls/udp-mini Fls/udp-mini-1.service Fls/udp-mini-2.service Fls/udp-mini-3.service Fls/limitvmess.service Fls/limitvless.service Fls/limittrojan.service Fls/limitshadowsocks.service Vpn/openvpn Vpn/vpn.zip Bot/kyt.sh Bot/bot.zip Bot/kyt.zip; do
             if [[ ! -s "$V5_FETCH_DIR/source/$f" ]]; then
                 echo "Paket GitHub tidak lengkap: $f. Operasi dibatalkan." >&2; exit 1
             fi
@@ -44,6 +44,8 @@ PYSAFE
         done
         (cd "$V5_FETCH_DIR/source" && sha256sum --strict --quiet -c Security/SHA256SUMS)
         bash -n "$V5_FETCH_DIR/source/update.sh"
+        # Download workspace remains private; installed service paths use normal distro permissions.
+        umask 022
         bash "$V5_FETCH_DIR/source/update.sh" "$@"
     )
     exit $?
@@ -53,6 +55,13 @@ fi
 source "$V5_ROOT/Security/verify.sh" || exit 1
 [[ $EUID == 0 ]] || { echo 'Jalankan sebagai root.' >&2; exit 1; }
 V5_LOCAL_MENU="$V5_ROOT/Cdy/menu.zip"
+# This is a selective rollback build, not an automatic downgrade from stage 7/RC1.
+if [[ -e /usr/local/sbin/kizaru-account-api || -e /usr/local/sbin/kizaru-bot-sync || -e /usr/local/sbin/kizaru-info ]]; then
+    echo 'Tahap 7 sudah terpasang; downgrade otomatis tidak didukung. Gunakan VPS testing bersih atau snapshot pra-tahap-7.' >&2; exit 1
+fi
+if [[ ! -s /etc/xray/config.json ]] || ! command -v menu >/dev/null 2>&1; then
+    echo 'Instalasi belum lengkap; updater tidak dapat dipakai untuk melanjutkan installer gagal.' >&2; exit 1
+fi
 PASS="HeyHeyMauDecryptYaAwokawok"
 WGET="wget --timeout=20 --tries=3 -q --show-progress"
 WORK=$(mktemp -d /tmp/kizaru-update.XXXXXXXX) || exit 1
@@ -177,7 +186,7 @@ step "Cek kondisi VPS" cek_awal || exit 1
 step "Unduh menu.zip" unduh_menu || exit 1
 step "Ekstrak menu.zip" ekstrak_menu || exit 1
 # Capture only paths this updater writes. Never automatically restore account DBs.
-paths=(opt/kizaru-modules usr/local/sbin/m-noobz usr/local/sbin/service-manager usr/local/sbin/kizaru-backup usr/local/sbin/kizaru-ssh-sessions usr/local/sbin/kizaru-ssh-ws-repair usr/local/sbin/kizaru-xray usr/local/sbin/kizaru-network usr/local/sbin/kizaru-firewall usr/local/sbin/kizaru-resource usr/local/sbin/kizaru-info usr/local/sbin/kizaru-account-api usr/local/sbin/kizaru-bot-ssh usr/local/sbin/kizaru-bot-sync usr/bin/limit-ip etc/xray/.kizaru-quota-settings.json etc/systemd/system/xray-quota.service)
+paths=(opt/kizaru-modules usr/local/sbin/m-noobz usr/local/sbin/service-manager usr/local/sbin/kizaru-backup usr/local/sbin/kizaru-ssh-sessions usr/local/sbin/kizaru-ssh-ws-repair usr/local/sbin/kizaru-xray usr/local/sbin/kizaru-network usr/local/sbin/kizaru-firewall usr/local/sbin/kizaru-resource usr/bin/limit-ip etc/xray/.kizaru-quota-settings.json etc/systemd/system/xray-quota.service)
 # Only stock profile is eligible; custom/symlink profiles are untouched.
 if python3 "$V5_ROOT/Fls/ssh-profile.py" --check; then paths+=(root/.profile); migrate_profile=1; else migrate_profile=0; fi
 for f in "$WORK"/menu/*; do paths+=("usr/local/sbin/${f##*/}"); done
@@ -207,8 +216,6 @@ for s in "${SUM[@]}"; do echo "  $s"; done
 echo "  Total: $(( $(date +%s) - T_ALL ))s | Load sekarang: $(cut -d' ' -f1-3 /proc/loadavg)"
 echo -e "\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
 echo ""
-echo "Bot Kyt lama: kizaru-bot-sync status && kizaru-bot-sync apply (maintenance bot, tidak restart Xray)."
-echo "API SellVPN lama: jeda transaksi bot, lalu service-manager update api (migrasi dari ZIP Google Drive; AUTH_KEY lama)."
 echo "Resource: kizaru-resource plan && kizaru-resource apply (migrasi cron/log eksplisit, tanpa reboot)."
 echo "Jaringan: kizaru-network plan (update tidak mengubah jaringan aktif)."
 echo "API dinamis: kizaru-xray dynamic-status"
