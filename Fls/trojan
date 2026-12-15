@@ -30,47 +30,181 @@ function con() {
 }
 
 
-  while true; do
+# Read one snapshot, then fetch-and-reset only nonzero exact downlink counters.
+# Embedded to keep existing installer and optional Shadowsocks downloads compatible.
+quota_collect() {
+    python3 - "$1" "${@:2}" <<'PYQUOTA'
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+
+protocol, *users = sys.argv[1:]
+base = Path('/etc/limit') / protocol
+maximum = (1 << 63) - 1
+
+def warn(message):
+    print('quota/' + protocol + ': ' + str(message), file=sys.stderr)
+
+def number(value):
+    if type(value) is int:
+        n = value
+    elif isinstance(value, str) and re.fullmatch(r'[0-9]+', value):
+        n = int(value)
+    else:
+        raise ValueError('invalid byte count')
+    if not 0 <= n <= maximum:
+        raise ValueError('byte count outside signed 64-bit range')
+    return n
+
+def api(*args):
+    result = subprocess.run(['xray', 'api', args[0], '--server=127.0.0.1:10000',
+                             *args[1:]], capture_output=True, text=True, timeout=8)
+    if result.returncode:
+        raise RuntimeError('Xray API failed: ' + args[0])
+    response = json.loads(result.stdout)
+    if not isinstance(response, dict):
+        raise ValueError('invalid API response')
+    return response
+
+def counter(entry):
+    if not isinstance(entry, dict) or not isinstance(entry.get('name'), str):
+        raise ValueError('invalid counter entry')
+    # Xray omits a zero-valued field in JSON.
+    return entry['name'], number(entry.get('value', 0))
+
+def existing(path):
+    try:
+        meta = path.lstat()
+    except FileNotFoundError:
+        return 0, None
+    if not stat.S_ISREG(meta.st_mode):
+        raise ValueError('usage path is not a regular file')
+    text = path.read_text().strip()
+    return number(text or '0'), meta
+
+def prepare(path, meta):
+    fd, tmp = tempfile.mkstemp(prefix='.quota-', dir=path.parent)
+    try:
+        if meta is not None:
+            os.fchown(fd, meta.st_uid, meta.st_gid)
+        os.fchmod(fd, stat.S_IMODE(meta.st_mode) if meta else 0o644)
+        return fd, tmp
+    except BaseException:
+        os.close(fd)
+        os.unlink(tmp)
+        raise
+
+def commit(fd, tmp, path, value):
+    with os.fdopen(fd, 'w', closefd=False) as out:
+        out.write(str(value) + '\n')
+        out.flush()
+    os.replace(tmp, path)
+
+if not users:
+    sys.exit(0)
+try:
+    base.mkdir(parents=True, exist_ok=True)
+    raw = api('statsquery', '-pattern', 'user>>>')
+    entries = raw.get('stat', [])
+    if not isinstance(entries, list):
+        raise ValueError('invalid stats list')
+    snapshot = {}
+    for entry in entries:
+        name, value = counter(entry)
+        if name in snapshot:
+            raise ValueError('duplicate counter name')
+        snapshot[name] = value
+except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+    warn(exc)
+    sys.exit(1)  # No reset after a failed snapshot; try again next cycle.
+
+failed = False
+for user in users:
+    name = 'user>>>' + user + '>>>traffic>>>downlink'
+    try:
+        path = base / user
+        previous, meta = existing(path)
+        # Preserve core zero-file initialization and SS missing-counter behavior.
+        if name not in snapshot and protocol == 'shadowsocks':
+            continue
+        if snapshot.get(name, 0) == 0:
+            if meta is None:
+                fd, tmp = prepare(path, meta)
+                try:
+                    commit(fd, tmp, path, 0)
+                finally:
+                    os.close(fd)
+                    if os.path.exists(tmp): os.unlink(tmp)
+            continue
+        if previous + snapshot[name] > maximum:
+            raise ValueError('usage overflow before reset')
+        # Preflight a writable destination before consuming the counter.
+        fd, tmp = prepare(path, meta)
+        try:
+            response = api('stats', '-name', name, '-reset')
+            actual_name, delta = counter(response.get('stat'))
+            if actual_name != name:
+                raise ValueError('reset returned unexpected counter name')
+            # Use reset response, NOT the earlier snapshot (traffic can grow).
+            total = number(previous + delta)
+            if delta or meta is None:
+                commit(fd, tmp, path, total)
+        finally:
+            os.close(fd)
+            if os.path.exists(tmp): os.unlink(tmp)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        warn(user + ': ' + str(exc))
+        failed = True
+sys.exit(int(failed))
+PYQUOTA
+}
+
+# Serialize quota workers (including original lock/delete actions) without
+# modifying other services or the Xray API port.
+# Prevent a second instance of the same quota worker, including manual starts.
+# Separate from the per-iteration mutex shared with Smart IP and log cleanup.
+worker_dir=/run/autoscript-quota-workers
+if ! mkdir -p -m 700 "$worker_dir" || [[ ! -d $worker_dir || -L $worker_dir || ! -O $worker_dir ]] || ! chmod 700 "$worker_dir"; then
+    echo 'quota: cannot secure worker lock directory' >&2; exit 1
+fi
+exec 8>"$worker_dir/trojan.lock" || exit 1
+if ! flock -n 8; then
+    echo 'quota: trojan worker already running' >&2; exit 75
+fi
+while true; do
   sleep 30
-  data=($(cat /etc/xray/config.json | grep '^#!' | cut -d ' ' -f 2 | sort | uniq))
-  if [[ ! -e /etc/limit/trojan ]]; then
-  mkdir -p /etc/limit/trojan
-  fi
-  for user in ${data[@]}
-  do        downlink=$(xray api stats --server=127.0.0.1:10000 -name "user>>>${user}>>>traffic>>>downlink" | grep -w "value" | awk '{print $2}' | cut -d '"' -f2);
-        downlink=${downlink//[^0-9]/}; downlink=${downlink:-0}
-        [[ ! -e /etc/limit/trojan/${user} ]] && echo "0" > /etc/limit/trojan/${user}
-        if [ -e /etc/limit/trojan/${user} ]; then
-        plus2=$(cat /etc/limit/trojan/${user});
-        if [[ ${plus2} -gt 0 ]]; then
-        plus3=$(( ${downlink} + ${plus2} ));
-        echo "${plus3}" > /etc/limit/trojan/"${user}"
-        xray api stats --server=127.0.0.1:10000 -name "user>>>${user}>>>traffic>>>downlink" -reset > /dev/null 2>&1
-        else
-        echo "${downlink}" > /etc/limit/trojan/"${user}"
-        xray api stats --server=127.0.0.1:10000 -name "user>>>${user}>>>traffic>>>downlink" -reset > /dev/null 2>&1
-        fi
-        fi
-done
-# Check ur Account
-for user in ${data[@]}
+  exec 9>/run/lock/autoscript-xray-quota.lock || continue
+  if ! flock -x 9; then exec 9>&-; continue; fi
+  if [[ ! -r /etc/xray/config.json ]]; then exec 9>&-; continue; fi
+  mapfile -t data < <(awk -v marker='#!' '$1 == marker && $2 != "" && $2 != "." && $2 != ".." && $2 !~ /\// {print $2}' /etc/xray/config.json | sort -u)
+  quota_collect trojan "${data[@]}"
+# Check ur Account. Apply all quota actions before a single restart.
+  restart_needed=0
+  notice_users=(); notice_totals=(); notice_caps=()
+for user in "${data[@]}"
   do
     if [ -e /etc/trojan/${user} ]; then
-      checkLimit=$(cat /etc/trojan/${user});
+      checkLimit=$(cat "/etc/trojan/${user}");
+      [[ $checkLimit =~ ^[0-9]+$ ]] || continue
       if [[ ${checkLimit} -gt 1 ]]; then
       if [ -e /etc/limit/trojan/${user} ]; then
-      Usage=$(cat /etc/limit/trojan/${user});
+      Usage=$(cat "/etc/limit/trojan/${user}");
+      [[ $Usage =~ ^[0-9]+$ ]] || continue
       total=$(con ${Usage})
       total2=$(con ${checkLimit})
       if [[ ${Usage} -gt ${checkLimit} ]]; then
     uuid=$(grep -E "^},{" "/etc/xray/config.json" |  grep -i '"'"${user}"'"' | cut -d " " -f 2 | cut -d '"' -f 2 | uniq )
     exp=$(grep -wE "^#! $user" "/etc/xray/config.json" | cut -d ' ' -f 3 | sort | uniq)
     sed -i '/#trojan$/a\#! '"$user $exp $uuid"'' /etc/xray/.lock.db
-    sed -i "/^#! $user $exp/,/^},{/d" /etc/xray/config.json
-      send-log
+    sed -i "/^#! $user $exp/,/^},{/d" /etc/xray/config.json && restart_needed=1
+      notice_users+=("$user"); notice_totals+=("$total"); notice_caps+=("${total2:-}")
       rm -rf /etc/limit/trojan/${user}
 	  sed -i "d" /etc/trojan/$user
-      systemctl restart xray >> /dev/null 2>&1
       else
       echo ""
       fi
@@ -84,5 +218,15 @@ for user in ${data[@]}
       echo ""
     fi
   done
+  if (( restart_needed )); then
+    if ! systemctl restart xray >/dev/null 2>&1; then
+      echo "quota: Xray restart failed; check service and committed account changes" >&2
+    fi
+  fi
+  exec 9>&-
+  # Telegram I/O must not postpone application of locks or hold shared mutex.
+  for i in "${!notice_users[@]}"; do
+    user=${notice_users[i]}; total=${notice_totals[i]}; total2=${notice_caps[i]}
+    send-log
+  done
 done
-

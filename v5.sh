@@ -1,15 +1,283 @@
 #!/bin/bash
 export DEBIAN_FRONTEND=noninteractive
+# Verify privilege before creating root-only logs or changing the host.
+if [[ $EUID != 0 ]]; then echo "You need to run this script as root" >&2; exit 1; fi
+# Smart Installation Report. No set -e: package errors must not abort installation.
+# Never log expanded shell commands or enable xtrace (credentials may be present).
+set +x
+REPORT_READY=0
+REPORT_DONE=0
+REPORT_REACHED_END=0
+REPORT_STAGE=Bootstrap
+REPORT_PRIVATE=0
+REPORT_STREAM_PID=
+REPORT_FAILURES=0
+REPORT_WRITE_FAILED=0
+REPORT_BASE=/var/log/autoscript
+
+report_sanitize() {
+    # Streaming filter: no unsanitized temporary file. Suppress sensitive lines,
+    # URLs and long token-like strings, including multiline private keys.
+    LC_ALL=C awk '
+      BEGIN { pem=0 }
+      {
+        gsub(/\033\[[0-9;?]*[ -\/]*[@-~]/,"",$0)
+        gsub(/\r/," ",$0)
+        low=tolower($0)
+        if (low ~ /-----begin .*private key-----/) {pem=1; print "[PRIVATE KEY REDACTED]"; next}
+        if (pem) {if (low ~ /-----end .*private key-----/) pem=0; next}
+        if (low ~ /password|passwd|passphrase|credential|authorization|bearer|api[_ -]?key|access[_ -]?token|refresh[_ -]?token|secret|botkey|private[_ -]?key|(^|[[:space:]])(pw|key|token|chat_id|username|user)[[:space:]]*[:=]/) {print "[SENSITIVE LINE REDACTED]"; next}
+        gsub(/[[:alpha:]][[:alnum:]+.-]*:\/\/[^[:space:]<>"\047]+/,"[URL REDACTED]",$0)
+        gsub(/[0-9][0-9][0-9][0-9][0-9][0-9]+:[A-Za-z0-9_-]+/,"[TOKEN REDACTED]",$0)
+        n=split($0,words,/[^A-Za-z0-9_+=\/-]+/)
+        for(i=1;i<=n;i++) if(length(words[i])>=32 && words[i] ~ /[A-Za-z]/ && words[i] ~ /[0-9]/) {p=index($0,words[i]); while(p){$0=substr($0,1,p-1) "[TOKEN REDACTED]" substr($0,p+length(words[i])); p=index($0,words[i])}}
+        print; fflush()
+      }'
+}
+report_init() {
+    # Root-only, independent run directory. Keep previous reports on reinstall.
+    if [[ -L $REPORT_BASE || ( -e $REPORT_BASE && ! -d $REPORT_BASE ) ]]; then return 1; fi
+    (umask 077; mkdir -p -- "$REPORT_BASE") || return 1
+    [[ $(stat -c %u -- "$REPORT_BASE") == "$EUID" ]] || return 1
+    chmod 700 -- "$REPORT_BASE" || return 1
+    REPORT_DIR=$(mktemp -d "$REPORT_BASE/run-XXXXXXXX") || return 1
+    REPORT_FULL=$REPORT_DIR/install.log
+    REPORT_ERRORS=$REPORT_DIR/install-error.log
+    REPORT_SUMMARY=$REPORT_DIR/install-summary.log
+    (umask 077; : > "$REPORT_FULL" && : > "$REPORT_ERRORS" && : > "$REPORT_SUMMARY") || return 1
+    local name
+    for name in install.log install-error.log install-summary.log; do
+        # Do not overwrite an administrator's preexisting regular file/directory.
+        if [[ -e $REPORT_BASE/$name && ! -L $REPORT_BASE/$name ]]; then
+            printf '[REPORT] Existing %s preserved; use per-run path.\n' "$REPORT_BASE/$name" >&2
+        else
+            ln -sfn -- "${REPORT_DIR##*/}/$name" "$REPORT_BASE/$name" || return 1
+        fi
+    done
+    exec {REPORT_OUT}>&1 {REPORT_ERR}>&2
+    REPORT_READY=1
+    # tee keeps prompts visible; only the filtered branch reaches disk.
+    exec > >(set -o pipefail; tee -a -p /dev/fd/"$REPORT_OUT" | report_sanitize >> "$REPORT_FULL") 2>&1
+    REPORT_STREAM_PID=$!
+    printf '[REPORT] Installation started; logs: %s\n' "$REPORT_DIR"
+}
+report_event() {
+    local level=$1 label=$2 rc=$3 reason=$4
+    if [[ $level == FAILED || $level == FATAL || $level == HEALTH ]]; then
+        REPORT_FAILURES=$((REPORT_FAILURES+1))
+    fi
+    # All fields are fixed labels or package names; never expanded arbitrary shell input.
+    if (( REPORT_READY )); then
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S%z')" "$level" "$REPORT_STAGE" "$label" "$rc" "$reason" >> "$REPORT_ERRORS" || { REPORT_WRITE_FAILED=1; echo "[REPORT] Cannot write error log" >&2; }
+    fi
+    printf '[%s] %s / %s (exit %s): %s\n' "$level" "$REPORT_STAGE" "$label" "$rc" "$reason" >&2
+    return 0
+}
+report_reason() {
+    local f=$1
+    if grep -Eqi 'unable to locate package|no installation candidate|couldn.t find any package' "$f"; then echo 'Package unavailable in repository';
+    elif grep -Eqi 'could not get lock|unable to acquire.*lock|is another process using it' "$f"; then echo 'APT/DPKG lock held by another process';
+    elif grep -Eqi 'temporary failure resolving|could not resolve|name or service not known' "$f"; then echo 'DNS resolution failed';
+    elif grep -Eqi 'timed out|timeout|connection failed|failed to fetch|could not connect|network is unreachable' "$f"; then echo 'Network or repository download failure';
+    elif grep -Eqi 'unmet dependencies|held broken packages|dependency problems|conflicts with' "$f"; then echo 'Dependency conflict';
+    elif grep -Eqi 'no space left|not enough free space' "$f"; then echo 'Insufficient disk space';
+    elif grep -Eqi 'not signed|no_pubkey|signature|certificate verification|certificate has expired' "$f"; then echo 'Repository signature or certificate error';
+    elif grep -Eqi 'dpkg was interrupted|dpkg: error|sub-process.*dpkg' "$f"; then echo 'DPKG transaction failed';
+    elif grep -Eqi 'permission denied|operation not permitted' "$f"; then echo 'Permission denied';
+    else echo 'See sanitized install.log for command output'; fi
+}
+report_retry() {
+    local fallback=0 attempt rc label tmp reason
+    local -a pipe_rc
+    if [[ $1 == --fallback ]]; then fallback=1; shift; fi
+    label="$*" # Only used with literal package-manager arguments in this installer.
+    for attempt in 1 2 3; do
+        printf '[PACKAGE] %s (attempt %s/3)\n' "$label" "$attempt"
+        tmp=
+        if (( REPORT_READY )); then tmp=$(mktemp "$REPORT_DIR/.package-XXXXXXXX") || tmp=; fi
+        if [[ -n $tmp ]]; then
+            # Preserve the actual package exit code, not tee/awk exit status.
+            "$@" 2>&1 | (set -o pipefail; tee -a -p /dev/fd/3 | report_sanitize > "$tmp") 3>&1
+            pipe_rc=("${PIPESTATUS[@]}"); rc=${pipe_rc[0]}
+            if (( pipe_rc[1] )); then REPORT_WRITE_FAILED=1; report_event WARN 'package output capture' "${pipe_rc[1]}" 'Diagnostic capture failed'; fi
+            reason=$(report_reason "$tmp")
+            if (( REPORT_PRIVATE )); then cat "$tmp" >> "$REPORT_FULL"; fi
+            rm -f -- "$tmp"
+        else
+            if (( REPORT_READY )); then REPORT_WRITE_FAILED=1; fi
+            "$@"; rc=$?; reason='Package command failed; diagnostic log unavailable'
+        fi
+        if (( rc == 0 )); then
+            if [[ $reason == "Network or repository download failure" || $reason == "DNS resolution failed" ]]; then
+                if [[ $label == "apt-get update" ]]; then report_event WARN "$label" 0 "APT reported repository download warnings; check install.log"; fi
+            fi
+            if (( attempt > 1 )); then report_event RECOVERED "$label" 0 "Succeeded on attempt $attempt"; fi
+            return 0
+        fi
+        if (( attempt < 3 )); then
+            report_event RETRY "$label" "$rc" "$reason; attempt $attempt/3"
+            sleep 5
+        fi
+    done
+    if (( fallback )); then report_event FALLBACK "$label" "$rc" "$reason; trying original alternative";
+    else report_event FAILED "$label" "$rc" "$reason; all 3 attempts failed; continuing"; fi
+    return "$rc"
+}
+report_stage() {
+    REPORT_STAGE=$1
+    printf '\n[STAGE] %s\n' "$REPORT_STAGE"
+}
+report_private() {
+    # Credential-bearing/opaque stages retain their original terminal output but
+    # their raw output is NOT captured. Explicit checks still record safe metadata.
+    printf '[REPORT] Sensitive stage: raw output excluded from disk log.\n'
+    local REPORT_PRIVATE=1
+    if (( REPORT_READY )); then "$@" >&"$REPORT_OUT" 2>&"$REPORT_ERR"; else "$@"; fi
+}
+report_guard() {
+    report_event FAILED "$1" "$2" 'Guarded operation failed; see stage output (sensitive output may be omitted)'
+}
+report_fatal() {
+    local label=$1 rc; shift
+    if "$@"; then return 0; else rc=$?; fi
+    report_event FATAL "$label" "$rc" 'Original fatal guard stopped installation'
+    exit 1
+}
+report_err_trap() {
+    local rc=$1 line=$2 kind=$3
+    # Do not store the full command, even unexpanded. Only known safe command names.
+    case "$kind" in
+        clear|sleep|report_*|\[|\[\[|grep|test|read|mesg) return 0;;
+        wget|curl|systemctl|service|repo_get|bash|chmod|chown|mkdir|cp|mv|rm|sed|tar|make|dpkg|apt|apt-get|git|sysctl|iptables|iptables-save|iptables-restore|netfilter-persistent|nginx|haproxy|ntpdate|chronyc|chronyd|swapon|mkswap|fallocate|hostnamectl|timedatectl|debconf-set-selections|./configure|/etc/init.d/*) ;;
+        *) kind='shell operation';;
+    esac
+    local reason='Nonzero command status; see sanitized stage output'
+    case "$kind:$rc" in
+        wget:4) reason='Wget network failure';;
+        wget:5) reason='Wget SSL verification failure';;
+        wget:8) reason='Wget server returned an error';;
+        curl:6) reason='Curl DNS resolution failed';;
+        curl:7) reason='Curl connection failed';;
+        curl:22) reason='Curl HTTP error';;
+        curl:28) reason='Curl timeout';;
+        *:127) reason='Command not found (dependency may be missing)';;
+        *:126) reason='Command cannot be executed';;
+    esac
+    report_event FAILED "$kind (line $line)" "$rc" "$reason"
+    return 0
+}
+report_health() {
+    local svc line
+    REPORT_HEALTH_BAD=0 REPORT_HEALTH_WARN=0 REPORT_HEALTH_TEXT=
+    if (( ! REPORT_REACHED_END )); then REPORT_HEALTH_TEXT='Health check: installation stopped before final stage (not verified)'; return; fi
+    for svc in xray nginx haproxy ssh dropbear ws cron limitvmess limitvless limittrojan; do
+        if systemctl is-active --quiet "$svc"; then printf -v line '  %-20s RUNNING' "$svc";
+        else printf -v line '  %-20s NOT RUNNING' "$svc"; REPORT_HEALTH_BAD=1; fi
+        REPORT_HEALTH_TEXT+="$line"$'\n'
+    done
+    for svc in fail2ban vnstat chrony; do
+        if systemctl is-active --quiet "$svc"; then printf -v line '  %-20s RUNNING' "$svc";
+        else printf -v line '  %-20s NOT RUNNING (check)' "$svc"; REPORT_HEALTH_WARN=1; fi
+        REPORT_HEALTH_TEXT+="$line"$'\n'
+    done
+    for svc in vmip vlip trip limitshadowsocks; do
+        if systemctl is-active --quiet "$svc"; then printf -v line '  %-20s RUNNING' "$svc";
+        elif systemctl is-enabled --quiet "$svc"; then printf -v line '  %-20s ENABLED, NOT RUNNING' "$svc"; REPORT_HEALTH_WARN=1;
+        else printf -v line '  %-20s OFF / NOT INSTALLED (optional)' "$svc"; fi
+        REPORT_HEALTH_TEXT+="$line"$'\n'
+    done
+    # No service is started or restarted by health checks.
+}
+report_render() {
+    printf '\n========== INSTALLATION REPORT ==========\n%s\nExit status before reboot: %s\nFailed events: %s | Retry/fallback/recovered/warning events: %s\n' "$1" "$2" "$3" "$4"
+    printf '\nService status:\n%s\n' "$REPORT_HEALTH_TEXT"
+    if (( REPORT_READY )); then
+        printf '\nRecorded events (time / severity / stage / command / exit / reason):\n'
+        cat "$REPORT_ERRORS"
+        printf '\nFull log (sanitized): %s\nError log: %s\nSummary: %s\n' "$REPORT_FULL" "$REPORT_ERRORS" "$REPORT_SUMMARY"
+    else printf '\nWARNING: persistent report could not be created.\n'; fi
+    printf '=========================================\n'
+}
+report_finish() {
+    local rc=${1:-0} i count warnings status
+    (( REPORT_DONE )) && return 0
+    REPORT_DONE=1
+    trap - ERR
+    if [[ -n ${HEALTH_MAINT_FD:-} ]]; then flock -u "$HEALTH_MAINT_FD"; exec {HEALTH_MAINT_FD}>&-; unset HEALTH_MAINT_FD; fi
+    # Restore original terminal descriptors, then let the sanitized stream drain.
+    if (( REPORT_READY )); then
+        exec 1>&"$REPORT_OUT" 2>&"$REPORT_ERR"
+        for ((i=0;i<50;i++)); do
+            kill -0 "$REPORT_STREAM_PID" 2>/dev/null || break
+            sleep 0.1
+        done
+        if kill -0 "$REPORT_STREAM_PID" 2>/dev/null; then
+            report_event FAILED 'log stream' 1 'Output stream still open; log may be incomplete'
+        else
+            wait "$REPORT_STREAM_PID" || report_event FAILED 'log stream' 1 'Output capture failed'
+        fi
+        count=$(awk -F '\t' '$2=="FAILED"||$2=="FATAL"||$2=="HEALTH"{n++}END{print n+0}' "$REPORT_ERRORS") || { count=$REPORT_FAILURES; REPORT_WRITE_FAILED=1; }
+        warnings=$(awk -F '\t' '$2=="RETRY"||$2=="RECOVERED"||$2=="FALLBACK"||$2=="WARN"{n++}END{print n+0}' "$REPORT_ERRORS") || { warnings=0; REPORT_WRITE_FAILED=1; }
+    else
+        count=$REPORT_FAILURES; warnings=0
+    fi
+    report_health
+    if (( rc != 0 || ! REPORT_REACHED_END || REPORT_HEALTH_BAD || ! REPORT_READY || REPORT_WRITE_FAILED )); then status='INSTALL INCOMPLETE';
+    elif (( count || REPORT_HEALTH_WARN )); then status='COMPLETED WITH ERRORS';
+    elif (( warnings )); then status='COMPLETED WITH WARNINGS';
+    else status='INSTALL SUCCESS (service checks passed)'; fi
+    if (( REPORT_READY )); then
+        if ! report_render "$status" "$rc" "$count" "$warnings" > "$REPORT_SUMMARY" || ! cat "$REPORT_SUMMARY" >> "$REPORT_FULL"; then
+            status='INSTALL INCOMPLETE (report write failed)'
+            echo '[REPORT] Could not save complete final report' >&2
+            report_render "$status" "$rc" "$count" "$warnings" > "$REPORT_SUMMARY" || :
+        fi
+    fi
+    report_render "$status" "$rc" "$count" "$warnings"
+    return 0
+}
+# END SMART INSTALLATION REPORT HELPERS
+if ! report_init; then echo "[REPORT] Cannot create persistent installation logs; continuing." >&2; fi
+trap 'report_finish "$?"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+set -E
+trap 'report_err_trap "$?" "$LINENO" "${BASH_COMMAND%% *}"' ERR
+# Health scans skip this maintenance lock. Do not change Continue on Error.
+if command -v flock >/dev/null 2>&1 && mkdir -p /run/lock && exec {HEALTH_MAINT_FD}>/run/autoscript-health-maintenance.lock; then
+    if ! flock -w 120 "$HEALTH_MAINT_FD"; then
+        report_event WARN "Service health maintenance lock" 1 "Lock unavailable; installation continues"
+        exec {HEALTH_MAINT_FD}>&-
+        unset HEALTH_MAINT_FD
+    fi
+else
+    report_event WARN "Service health maintenance lock" 1 "Lock unavailable; installation continues"
+fi
 echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6
 # Bootstrap package manager and basic dependencies
-dpkg --configure -a
-apt-get -f install -y
-apt-get update
-apt-get install -y ca-certificates wget curl jq at screen ruby
-update-ca-certificates
-# Optional cosmetic package; installer must continue if unavailable
-apt-get install -y wondershaper lolcat >/dev/null 2>&1 || true
-gem install lolcat >/dev/null 2>&1 || true
+# Keep APT transactions sequential. Record failures, retry, then continue.
+package_bootstrap() {
+    report_retry dpkg --configure -a || :
+    report_retry apt-get -f install -y || :
+    report_retry apt-get update || :
+    report_retry apt-get install -y ca-certificates wget curl jq at screen ruby || :
+    report_retry update-ca-certificates || :
+    # An unavailable cosmetic package must not prevent installing the other.
+    if ! report_retry --fallback apt-get install -y wondershaper lolcat; then
+        report_retry apt-get install -y wondershaper || :
+        report_retry --fallback apt-get install -y lolcat || :
+    fi
+    # Menu uses the lolcat CLI. Avoid downloading a second copy when it works.
+    if ! command -v lolcat >/dev/null 2>&1 || ! lolcat --version >/dev/null 2>&1; then
+        report_retry gem install lolcat || :
+        hash -r
+    fi
+    if ! command -v lolcat >/dev/null 2>&1 || ! lolcat --version >/dev/null 2>&1; then report_event FAILED "lolcat CLI" 1 "Lolcat unavailable after package/gem fallback"; fi
+    return 0
+}
+package_bootstrap
+report_stage Preflight
 Green="\e[92;1m"
 RED="\033[1;31m"
 YELLOW="\033[33m"
@@ -27,7 +295,7 @@ TIME=$(date '+%d %b %Y')
 ipsaya=$(wget -qO- ipinfo.io/ip)
 echo "$ipsaya" > /etc/bin/.ipvps
 TIMES="10"
-eval $(wget -qO- "https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Fls/botkey")
+report_private eval $(wget -qO- "https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Fls/botkey")
 URL="https://api.telegram.org/bot$KEY/sendMessage"
 clear
 export IP=$( curl -sS icanhazip.com )
@@ -43,6 +311,7 @@ if [[ $( uname -m | awk '{print $1}' ) == "x86_64" ]]; then
 echo -e "${OK} Your Architecture Is Supported ( ${green}$( uname -m )${NC} )"
 else
 echo -e "${ERROR} Your Architecture Is Not Supported ( ${YELLOW}$( uname -m )${NC} )"
+report_event FATAL "Architecture" 1 "Unsupported CPU architecture"
 exit 1
 fi
 if [[ $( cat /etc/os-release | grep -w ID | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/ID//g' ) == "ubuntu" ]]; then
@@ -51,6 +320,7 @@ elif [[ $( cat /etc/os-release | grep -w ID | head -n1 | sed 's/=//g' | sed 's/"
 echo -e "${OK} Your OS Is Supported ( ${green}$( cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g' )${NC} )"
 else
 echo -e "${ERROR} Your OS Is Not Supported ( ${YELLOW}$( cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g' )${NC} )"
+report_event FATAL "Operating system" 1 "Unsupported operating system"
 exit 1
 fi
 if [[ $ipsaya == "" ]]; then
@@ -68,6 +338,7 @@ exit 1
 fi
 if [ "$(systemd-detect-virt)" == "openvz" ]; then
 echo "OpenVZ is not supported"
+report_event FATAL "Virtualization" 1 "OpenVZ not supported"
 exit 1
 fi
 red='\e[1;31m'
@@ -131,7 +402,9 @@ function print_error() {
 echo -e "${ERROR} ${REDBG} $1 ${FONT}"
 }
 function print_success() {
-if [[ 0 -eq $? ]]; then
+if (( REPORT_READY )) && awk -F '\t' -v stage="$REPORT_STAGE" '$3==stage && ($2=="FAILED" || $2=="FATAL") {bad=1} END {exit !bad}' "$REPORT_ERRORS"; then
+    echo -e "${YELLOW} # $1: check installation report ${FONT}"
+elif (( REPORT_READY )); then
 echo -e "${green} =============================== ${FONT}"
 echo -e "${Green} # $1 berhasil dipasang"
 echo -e "${green} =============================== ${FONT}"
@@ -178,13 +451,13 @@ echo iptables-persistent iptables-persistent/autosave_v6 boolean true | debconf-
 print_success "Directory Xray"
 if [[ $(cat /etc/os-release | grep -w ID | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/ID//g') == "ubuntu" ]]; then
 echo "Setup Dependencies $(cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g')"
-apt-get update
-apt-get install --no-install-recommends software-properties-common
-apt-get -y install haproxy
+report_retry apt-get update || :
+report_retry apt-get install -y --no-install-recommends software-properties-common || :
+report_retry apt-get -y install haproxy || :
 elif [[ $(cat /etc/os-release | grep -w ID | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/ID//g') == "debian" ]]; then
 echo "Setup Dependencies For OS Is $(cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g')"
-apt-get update
-apt-get -y install haproxy
+report_retry apt-get update || :
+report_retry apt-get -y install haproxy || :
 else
 echo -e " Your OS Is Not Supported ($(cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g') )"
 exit 1
@@ -194,10 +467,10 @@ clear
 function nginx_install() {
 if [[ $(cat /etc/os-release | grep -w ID | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/ID//g') == "ubuntu" ]]; then
 print_install "Setup nginx For OS Is $(cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g')"
-apt-get install nginx -y
+report_retry apt-get install nginx -y || :
 elif [[ $(cat /etc/os-release | grep -w ID | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/ID//g') == "debian" ]]; then
 print_success "Setup nginx For OS Is $(cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g')"
-apt -y install nginx
+report_retry apt-get -y install nginx || :
 else
 echo -e " Your OS Is Not Supported ( ${YELLOW}$(cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g')${FONT} )"
 fi
@@ -205,31 +478,35 @@ fi
 function base_package() {
 clear
 print_install "Menginstall Packet Yang Dibutuhkan"
-apt install at -y
-apt install zip p7zip-full speedtest-cli pwgen openssl socat cron bash-completion -y
-apt install figlet -y
-apt-get upgrade -y
-apt install ntpdate -y
+# One APT solve instead of three. Fall back to the original groups if the
+# combined request fails, preserving package-level troubleshooting/recovery.
+if ! report_retry --fallback apt-get install -y at zip p7zip-full speedtest-cli pwgen openssl socat cron bash-completion figlet; then
+    report_retry apt-get install -y at || :
+    report_retry apt-get install -y zip p7zip-full speedtest-cli pwgen openssl socat cron bash-completion || :
+    report_retry apt-get install -y figlet || :
+fi
+report_retry apt-get upgrade -y || :
+report_retry apt-get install -y ntpdate || :
 ntpdate pool.ntp.org
 apt-get clean
 # autoremove intentionally skipped during installation to avoid removing required packages
-apt-get install -y debconf-utils util-linux bsdextrautils || apt-get install -y debconf-utils util-linux bsdmainutils
-apt-get remove --purge exim4 -y
-apt-get remove --purge ufw firewalld apache2 -y
-apt-get install -y --no-install-recommends software-properties-common
+report_retry --fallback apt-get install -y debconf-utils util-linux bsdextrautils || report_retry apt-get install -y debconf-utils util-linux bsdmainutils || :
+report_retry apt-get remove --purge exim4 -y || :
+report_retry apt-get remove --purge ufw firewalld apache2 -y || :
+report_retry apt-get install -y --no-install-recommends software-properties-common || :
 echo iptables-persistent iptables-persistent/autosave_v4 boolean true | debconf-set-selections
 echo iptables-persistent iptables-persistent/autosave_v6 boolean true | debconf-set-selections
-apt-get -y install \
+report_retry apt-get -y install \
   gawk iptables iptables-persistent netfilter-persistent figlet ruby libxml-parser-perl \
   squid nmap screen curl jq bzip2 gzip coreutils rsyslog iftop htop zip unzip net-tools \
-  sed gnupg bc apt-transport-https build-essential dirmngr libxml-parser-perl \
+  sed gnupg bc apt-transport-https build-essential dirmngr \
   neofetch lsof openssl fail2ban tmux socat cron bash-completion \
   ntpdate xz-utils gnupg2 dnsutils lsb-release chrony libnss3-dev libnspr4-dev pkg-config libpam0g-dev \
   libcap-ng-dev libcap-ng-utils libselinux1-dev libcurl4-openssl-dev flex bison make \
   libnss3-tools libevent-dev xl2tpd apt git speedtest-cli p7zip-full libjpeg-dev \
-  zlib1g-dev python3-full python3 shc build-essential nodejs nginx php \
-  php-fpm php-cli php-mysql p7zip-full squid libcurl4-openssl-dev lsb-release 
-apt purge -y apache2 stunnel4 stunnel
+  zlib1g-dev python3-full python3 shc nodejs nginx php \
+  php-fpm php-cli php-mysql || :
+report_retry apt purge -y apache2 stunnel4 stunnel || :
 systemctl enable chrony --now
 chronyc sourcestats -v
 chronyc tracking -v
@@ -262,7 +539,7 @@ echo $host1 > /root/domain
 echo ".::. KIZARUVPN .::." > /etc/xray/username
 echo ""
 elif [[ $host == "2" ]]; then
-wget ${REPO}Fls/cf.sh && chmod +x cf.sh && ./cf.sh
+wget ${REPO}Fls/cf.sh && chmod +x cf.sh && ./cf.sh || report_guard "Random domain provisioning" "$?"
 rm -f /root/cf.sh
 clear
 else
@@ -296,20 +573,20 @@ clear
 function pasang_ssl() {
 clear
 print_install "Memasang SSL Pada Domain"
-domain=$(cat /etc/xray/domain) || return 1
+domain=$(cat /etc/xray/domain) || { report_guard "Read domain configuration" "$?"; return 1; }
 [[ -n "$domain" ]] || { echo "Domain kosong" >&2; return 1; }
-mkdir -p /root/.acme.sh || return 1
-systemctl stop nginx haproxy || return 1
+mkdir -p /root/.acme.sh || { report_guard "Create ACME directory" "$?"; return 1; }
+systemctl stop nginx haproxy || { report_guard "Stop Nginx / HAProxy for ACME" "$?"; return 1; }
 if [[ ! -x /root/.acme.sh/acme.sh ]]; then
-    curl -fsSL https://acme-install.netlify.app/acme.sh -o /root/.acme.sh/acme.sh || return 1
-    chmod +x /root/.acme.sh/acme.sh || return 1
-    /root/.acme.sh/acme.sh --upgrade --auto-upgrade || return 1
+    curl -fsSL https://acme-install.netlify.app/acme.sh -o /root/.acme.sh/acme.sh || { report_guard "Download ACME script" "$?"; return 1; }
+    chmod +x /root/.acme.sh/acme.sh || { report_guard "Set file permissions" "$?"; return 1; }
+    /root/.acme.sh/acme.sh --upgrade --auto-upgrade || { report_guard "ACME upgrade" "$?"; return 1; }
 fi
-/root/.acme.sh/acme.sh --set-default-ca --server letsencrypt || return 1
-/root/.acme.sh/acme.sh --issue -d "$domain" --standalone -k ec-256 --force || return 1
-(umask 077; /root/.acme.sh/acme.sh --installcert -d "$domain" --fullchainpath /etc/xray/xray.crt --keypath /etc/xray/xray.key --ecc) || return 1
-test -s /etc/xray/xray.crt && test -s /etc/xray/xray.key || return 1
-chmod 600 /etc/xray/xray.key || return 1
+/root/.acme.sh/acme.sh --set-default-ca --server letsencrypt || { report_guard "ACME CA selection" "$?"; return 1; }
+/root/.acme.sh/acme.sh --issue -d "$domain" --standalone -k ec-256 --force || { report_guard "ACME certificate issue" "$?"; return 1; }
+(umask 077; /root/.acme.sh/acme.sh --installcert -d "$domain" --fullchainpath /etc/xray/xray.crt --keypath /etc/xray/xray.key --ecc) || { report_guard "ACME certificate install" "$?"; return 1; }
+test -s /etc/xray/xray.crt && test -s /etc/xray/xray.key || { report_guard "Check certificate files" "$?"; return 1; }
+chmod 600 /etc/xray/xray.key || { report_guard "Set file permissions" "$?"; return 1; }
 print_success "SSL Certificate"
 }
 function make_folder_xray() {
@@ -355,8 +632,13 @@ print_install "Core Xray 1.8.24 Latest Version"
 domainSock_dir="/run/xray";! [ -d $domainSock_dir ] && mkdir  $domainSock_dir
 chown www-data.www-data $domainSock_dir
 latest_version="$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases | grep tag_name | sed -E 's/.*"v(.*)".*/\1/' | head -n 1)"
-bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install -u www-data --version 1.8.24
-repo_get Cfg/config.json /etc/xray/config.json || return 1
+local xray_installer
+if xray_installer=$(curl -fL https://github.com/XTLS/Xray-install/raw/main/install-release.sh); then
+    report_private bash -c "$xray_installer" @ install -u www-data --version 1.8.24 || report_guard "Xray upstream installer" "$?"
+else
+    report_guard "Download Xray upstream installer" "$?"
+fi
+repo_get Cfg/config.json /etc/xray/config.json || { report_guard "Download Cfg/config.json" "$?"; return 1; }
 if grep -Eq '"protocol"[[:space:]]*:[[:space:]]*"shadowsocks"' /etc/xray/config.json; then echo "Repo lama: konfigurasi optional belum tersedia" >&2; return 1; fi
 wget -O /etc/systemd/system/runn.service "${REPO}Fls/runn.service" >/dev/null 2>&1
 domain=$(cat /etc/xray/domain)
@@ -366,14 +648,14 @@ clear
 curl -s ipinfo.io/city >>/etc/xray/city
 curl -s ipinfo.io/org | cut -d " " -f 2-10 >>/etc/xray/isp
 print_install "Memasang Konfigurasi Packet"
-repo_get Cfg/haproxy.cfg /etc/haproxy/haproxy.cfg || return 1
-repo_get Cfg/xray.conf /etc/nginx/conf.d/xray.conf || return 1
+repo_get Cfg/haproxy.cfg /etc/haproxy/haproxy.cfg || { report_guard "Download Cfg/haproxy.cfg" "$?"; return 1; }
+repo_get Cfg/xray.conf /etc/nginx/conf.d/xray.conf || { report_guard "Download Cfg/xray.conf" "$?"; return 1; }
 sed -i "s/xxx/${domain}/g" /etc/haproxy/haproxy.cfg
 sed -i "s/xxx/${domain}/g" /etc/nginx/conf.d/xray.conf
-repo_get Cfg/nginx.conf /etc/nginx/nginx.conf || return 1
+repo_get Cfg/nginx.conf /etc/nginx/nginx.conf || { report_guard "Download Cfg/nginx.conf" "$?"; return 1; }
 test -s /etc/xray/xray.crt && test -s /etc/xray/xray.key || { echo "SSL belum tersedia" >&2; return 1; }
-(umask 077; cat /etc/xray/xray.crt /etc/xray/xray.key > /etc/haproxy/hap.pem.new) && chmod 600 /etc/haproxy/hap.pem.new && mv -f /etc/haproxy/hap.pem.new /etc/haproxy/hap.pem || return 1
-nginx -t && haproxy -c -f /etc/haproxy/haproxy.cfg || return 1
+(umask 077; cat /etc/xray/xray.crt /etc/xray/xray.key > /etc/haproxy/hap.pem.new) && chmod 600 /etc/haproxy/hap.pem.new && mv -f /etc/haproxy/hap.pem.new /etc/haproxy/hap.pem || { report_guard "Build HAProxy certificate bundle" "$?"; return 1; }
+nginx -t && haproxy -c -f /etc/haproxy/haproxy.cfg || { report_guard "Validate Nginx / HAProxy configuration" "$?"; return 1; }
 chmod +x /etc/systemd/system/runn.service
 rm -rf /etc/systemd/system/xray.service.d
 cat >/etc/systemd/system/xray.service <<EOF
@@ -466,7 +748,7 @@ clear
 function ins_dropbear(){
 clear
 print_install "Menginstall Dropbear"
-apt-get install dropbear -y 
+report_retry apt-get install dropbear -y || : 
 wget -q -O /etc/default/dropbear "${REPO}Cfg/dropbear.conf"
 chmod +x /etc/default/dropbear
 echo "KizaruVpn Server" > /etc/handeling
@@ -479,13 +761,13 @@ clear
 print_install "Menginstall Vnstat"
 NET=$(ip route show default 2>/dev/null | awk '/default/ {print $5; exit}')
 [ -z "$NET" ] && NET=$(ls /sys/class/net 2>/dev/null | grep -v '^lo$' | head -n1)
-apt -y install vnstat > /dev/null 2>&1
+report_retry apt -y install vnstat || :
 /etc/init.d/vnstat restart
-apt -y install libsqlite3-dev > /dev/null 2>&1
+report_retry apt -y install libsqlite3-dev || :
 wget https://humdi.net/vnstat/vnstat-2.6.tar.gz
 tar zxvf vnstat-2.6.tar.gz
 cd vnstat-2.6
-./configure --prefix=/usr --sysconfdir=/etc && make && make install
+./configure --prefix=/usr --sysconfdir=/etc && make && make install || report_guard "VnStat compile/install" "$?"
 cd
 vnstat -u -i $NET
 sed -i 's/Interface "'""eth0""'"/Interface "'""$NET""'"/g' /etc/vnstat.conf
@@ -500,7 +782,7 @@ print_success "Vnstat"
 function ins_backup(){
 clear
 print_install "Memasang Backup Server"
-apt install rclone -y
+report_retry apt install rclone -y || :
 printf "q\n" | rclone config
 wget -O /root/.config/rclone/rclone.conf "${REPO}Cfg/rclone.conf"
 cd /bin
@@ -510,7 +792,7 @@ make install
 cd
 rm -rf wondershaper
 echo > /home/files
-apt install msmtp-mta ca-certificates bsd-mailx -y
+report_retry apt install msmtp-mta ca-certificates bsd-mailx -y || :
 cat<<EOF>>/etc/msmtprc
 defaults
 tls on
@@ -526,7 +808,7 @@ password jokerman77
 logfile ~/.msmtp.log
 EOF
 chown -R www-data:www-data /etc/msmtprc
-repo_get Fls/ipserver /etc/ipserver && bash /etc/ipserver || return 1
+repo_get Fls/ipserver /etc/ipserver && bash /etc/ipserver || { report_guard "Backup IP server helper" "$?"; return 1; }
 print_success "Backup Server"
 }
 clear
@@ -536,7 +818,7 @@ print_install "Memasang Swap 1 G"
 gotop_latest="$(curl -s https://api.github.com/repos/xxxserxxx/gotop/releases | grep tag_name | sed -E 's/.*"v(.*)".*/\1/' | head -n 1)"
 gotop_link="https://github.com/xxxserxxx/gotop/releases/download/v$gotop_latest/gotop_v"$gotop_latest"_linux_amd64.deb"
 curl -sL "$gotop_link" -o /tmp/gotop.deb
-dpkg -i /tmp/gotop.deb >/dev/null 2>&1
+report_retry dpkg -i /tmp/gotop.deb || :
 if ! swapon --show=NAME --noheadings 2>/dev/null | grep -qx '/swapfile'; then
   if [ ! -f /swapfile ]; then
     fallocate -l 1G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none
@@ -544,13 +826,19 @@ if ! swapon --show=NAME --noheadings 2>/dev/null | grep -qx '/swapfile'; then
   chown root:root /swapfile
   chmod 0600 /swapfile
   mkswap /swapfile >/dev/null 2>&1
-  swapon /swapfile >/dev/null 2>&1 || true
+  swapon /swapfile >/dev/null 2>&1 || report_guard "Activate swapfile" "$?"
 fi
 grep -qE '^/swapfile[[:space:]]' /etc/fstab || echo '/swapfile swap swap defaults 0 0' >> /etc/fstab
 chronyd -q 'server 0.id.pool.ntp.org iburst'
 chronyc sourcestats -v
 chronyc tracking -v
-wget ${REPO}Fls/bbr.sh &&  chmod +x bbr.sh && ./bbr.sh
+local bbr_tmp
+if bbr_tmp=$(mktemp); then
+    repo_get Fls/bbr.sh "$bbr_tmp" && bash "$bbr_tmp" || { report_guard "Adaptive BBR" "$?"; echo "BBR tuning gagal; konfigurasi kernel diperiksa secara terpisah" >&2; }
+    rm -f -- "$bbr_tmp"
+else
+    report_guard "Temporary BBR file" 1; echo "Gagal membuat file sementara BBR" >&2
+fi
 print_success "Swap 1 G"
 }
 function ins_Fail2ban(){
@@ -560,7 +848,7 @@ clear
 echo "Banner /etc/banner.txt" >>/etc/ssh/sshd_config
 sed -i 's@DROPBEAR_BANNER=""@DROPBEAR_BANNER="/etc/banner.txt"@g' /etc/default/dropbear
 wget -O /etc/banner.txt "${REPO}Bnr/issue.net"
-wget -q ${REPO}Fls/setrsyslog.sh && chmod +x setrsyslog.sh && ./setrsyslog.sh
+wget -q ${REPO}Fls/setrsyslog.sh && chmod +x setrsyslog.sh && ./setrsyslog.sh || report_guard "Configure rsyslog" "$?"
 print_success "Fail2ban"
 }
 function ins_epro(){
@@ -634,13 +922,13 @@ print_success "All Packet"
 function menu(){
 clear
 print_install "Memasang Menu Packet"
-local tmp; tmp=$(mktemp -d) || return 1
-repo_get Cdy/menu.zip "$tmp/menu.zip" && (cd "$tmp" && 7z x -y -pHeyHeyMauDecryptYaAwokawok menu.zip >/dev/null) || { rm -rf "$tmp"; return 1; }
+local tmp; tmp=$(mktemp -d) || { report_guard "Create temporary menu directory" "$?"; return 1; }
+repo_get Cdy/menu.zip "$tmp/menu.zip" && (cd "$tmp" && 7z x -y -pHeyHeyMauDecryptYaAwokawok menu.zip >/dev/null) || { report_guard "Download/extract menu archive" "$?"; rm -rf "$tmp"; return 1; }
 [[ -f "$tmp/menu/optional-features" && -f "$tmp/menu/optional-lib/common.sh" ]] || { echo "Arsip menu bukan versi optional"; rm -rf "$tmp"; return 1; }
 install -d -m 755 /usr/local/sbin /usr/local/lib/autoscript-optional
-cp -a "$tmp/menu/optional-lib/." /usr/local/lib/autoscript-optional/ || return 1
+cp -a "$tmp/menu/optional-lib/." /usr/local/lib/autoscript-optional/ || { report_guard "Copy menu files" "$?"; return 1; }
 rm -rf "$tmp/menu/optional-lib"
-chmod +x "$tmp/menu/"*; cp -a "$tmp/menu/." /usr/local/sbin/ || return 1
+chmod +x "$tmp/menu/"*; cp -a "$tmp/menu/." /usr/local/sbin/ || { report_guard "Copy menu files" "$?"; return 1; }
 install -d -m 700 /etc/autoscript-optional
 printf '%s\n' "$REPO" >/etc/autoscript-optional/repo
 [[ ! -d "$V5_SOURCE/Optional" ]] || printf '%s\n' "$V5_SOURCE" >/etc/autoscript-optional/source
@@ -696,6 +984,11 @@ PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
 END
 echo "*/1 * * * * root echo -n > /var/log/nginx/access.log" >/etc/cron.d/log.nginx
 echo "*/1 * * * * root echo -n > /var/log/xray/access.log" >>/etc/cron.d/log.xray
+# Preserve stock cron as fallback if the GitHub log manager cannot be installed.
+log_tmp=$(mktemp) && {
+    repo_get Fls/log-management.sh "$log_tmp" && bash -n "$log_tmp" && bash "$log_tmp" --install || { report_guard "Smart Log Management" "$?"; echo "Log management gagal; konfigurasi cron lama dipertahankan" >&2; }
+    rm -f -- "$log_tmp"
+} || report_guard "Create/install log manager temporary file" "$?"
 service cron restart
 cat >/home/daily_reboot <<-END
 5
@@ -748,32 +1041,61 @@ clear
 }
 function instal(){
 clear
+report_stage "HAProxy dependencies"
 first_setup
+report_stage "Xray folders"
 make_folder_xray
-pasang_domain
+report_stage "Domain"
+report_private pasang_domain
+report_stage "Nginx package"
 nginx_install
+report_stage "Main packages"
 base_package
 if declare -F password_default >/dev/null 2>&1; then
-  password_default
+  report_stage "Default password"
+  report_private password_default
 fi
-pasang_ssl || { print_error "SSL gagal; instalasi dihentikan"; exit 1; }
-install_xray || { print_error "Konfigurasi SSL/Proxy gagal; instalasi dihentikan"; exit 1; }
-ssh
-core_limit || { print_error "Core limit gagal"; exit 1; }
+report_stage "SSL"
+report_fatal "SSL" report_private pasang_ssl
+report_stage "Xray and proxy configuration"
+report_fatal "Xray / proxy configuration" install_xray
+report_stage "SSH authentication setup"
+report_private ssh
+report_stage "Core Limit"
+report_fatal "Core Limit" core_limit
+report_stage "SSHD"
 ins_SSHD
+report_stage "Dropbear"
 ins_dropbear
+report_stage "VnStat"
 ins_vnstat
-ins_backup
+report_stage "Backup configuration"
+report_private ins_backup
+report_stage "Swap and adaptive kernel"
 ins_swab
+report_stage "Fail2ban"
 ins_Fail2ban
+report_stage "WebSocket proxy"
 ins_epro
+report_stage "Restart services"
 ins_restart
-menu || { print_error "Menu optional gagal dipasang"; exit 1; }
+report_stage "Menu"
+report_fatal "Menu optional" report_private menu
+report_stage "Profile and Smart Log Management"
 profile
+report_stage "Enable services"
 enable_services
-restart_system
+report_stage "Service health management"
+# Deploy through the same GitHub/local source path, never alter daily_reboot.
+health_tmp=$(mktemp) && {
+    repo_get Fls/health-management.sh "$health_tmp" && grep -qx '# AUTOSCRIPT SERVICE HEALTH V1' "$health_tmp" && bash -n "$health_tmp" && bash "$health_tmp" --install || { report_guard "Service health management" "$?"; echo "Health management gagal; jadwal reboot original tetap berlaku" >&2; }
+    rm -f -- "$health_tmp"
+} || report_guard "Create health manager temporary file" "$?"
+report_stage "Installation notification"
+report_private restart_system
 }
 instal
+report_stage "Final system configuration"
 NEW_FILE_MAX=65535
 NF_CONNTRACK_MAX="net.netfilter.nf_conntrack_max=262144"
 NF_CONNTRACK_TIMEOUT="net.netfilter.nf_conntrack_tcp_timeout_time_wait=30"
@@ -808,20 +1130,13 @@ if ! grep -q "$username" /etc/hosts; then
     echo "$LOCAL_IP    $username" >> /etc/hosts
 fi
 clear
-echo -e ""
-echo -e ""
-echo -e "\033[96m==========================\033[0m"
-echo -e "\033[92m      INSTALL SUCCES      \033[0m"
-echo -e "\033[96m==========================\033[0m"
-echo -e ""
-sleep 2
-clear
-echo -e "\033[93;1m Wait inn 4 sec...\033[0m"
-sleep 4
-clear
-echo ""
-echo ""
-echo ""
+REPORT_REACHED_END=1
+report_finish 0
 read -p "Press [ Enter ]  TO REBOOT"
 clear
-reboot
+reboot || {
+    reboot_rc=$?
+    report_event FAILED "reboot" "$reboot_rc" "Reboot command failed after final report"
+    if (( REPORT_READY )); then printf '\nREBOOT FAILED (exit %s)\n' "$reboot_rc" >> "$REPORT_SUMMARY"; fi
+    exit "$reboot_rc"
+}
