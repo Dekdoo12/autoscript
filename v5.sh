@@ -648,7 +648,7 @@ clear
 print_install "Memasang Menu Packet"
 local tmp; tmp=$(mktemp -d) || return 1
 repo_get Cdy/menu.zip "$tmp/menu.zip" && (cd "$tmp" && 7z x -y -pHeyHeyMauDecryptYaAwokawok menu.zip >/dev/null) || { rm -rf "$tmp"; return 1; }
-[[ -f "$tmp/menu/optional-features" && -f "$tmp/menu/optional-lib/common.sh" && -f "$tmp/menu/ssh-sessions" ]] || { echo "Arsip menu bukan versi optional"; rm -rf "$tmp"; return 1; }
+[[ -f "$tmp/menu/optional-features" && -f "$tmp/menu/optional-lib/common.sh" && -f "$tmp/menu/ssh-sessions" && -f "$tmp/menu/ssh-monitor" ]] || { echo "Arsip menu bukan versi optional"; rm -rf "$tmp"; return 1; }
 install -d -m 755 /usr/local/sbin /usr/local/lib/autoscript-optional
 cp -a "$tmp/menu/optional-lib/." /usr/local/lib/autoscript-optional/ || return 1
 rm -rf "$tmp/menu/optional-lib"

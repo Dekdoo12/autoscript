@@ -63,7 +63,7 @@ ekstrak_menu() {
 
 pasang_menu() {
     cd "$WORK" || return 1
-    [[ -f menu/optional-features && -f menu/optional-lib/common.sh && -f menu/ssh-sessions ]] || { echo "Arsip lama, update dibatalkan"; return 1; }
+    [[ -f menu/optional-features && -f menu/optional-lib/common.sh && -f menu/ssh-sessions && -f menu/ssh-monitor ]] || { echo "Arsip lama, update dibatalkan"; return 1; }
     command -v python3 >/dev/null || { echo "python3 diperlukan"; return 1; }
     install -d -m 755 /usr/local/sbin /usr/local/lib/autoscript-optional || return 1
     cp -a menu/optional-lib/. /usr/local/lib/autoscript-optional/ || return 1
@@ -77,7 +77,7 @@ pasang_menu() {
             printf '#!/bin/bash\nexec /usr/local/sbin/cek-ssh\n' > /usr/bin/bot-cekssh
         fi
         # The menu archive carries the Telegram-specific renderer for existing bots.
-        for login_script in bot-cek-login-ssh bot-ceklim; do
+        for login_script in bot-cek-login-ssh bot-ceklim bot-lock bot-unlock; do
             if [[ -f "/usr/bin/$login_script" ]]; then
                 install -m 755 "/usr/local/sbin/$login_script" "/usr/bin/$login_script" || return 1
             fi
