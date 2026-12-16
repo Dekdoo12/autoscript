@@ -28,6 +28,7 @@ keepalive 10 60
 persist-key
 persist-tun
 status $d/openvpn-$proto.log
+status-version 2
 verb 3
 EOF
    { printf 'client\ndev tun\nproto %s\nremote %s %s\nresolv-retry infinite\nnobind\npersist-key\npersist-tun\nremote-cert-tls server\nauth-user-pass\nverb 3\n<ca>\n' "$clientproto" "$domain" "$port"; cat "$d/ca.crt"; printf '</ca>\n'; } >"/etc/openvpn/$proto.ovpn" || return

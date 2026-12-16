@@ -16,40 +16,38 @@ read -p "IP		         :  " IP
 echo -e ""
 SUB_DOMAIN=${SUB}.${DO}
 NS_DOMAIN=*.${SUB_DOMAIN}
-CF_TOKEN_FILE=/etc/autoscript-optional/cloudflare-token
-if [[ ! -f "$CF_TOKEN_FILE" || -L "$CF_TOKEN_FILE" || ! -O "$CF_TOKEN_FILE" || $(stat -c %a "$CF_TOKEN_FILE") != 600 ]]; then
-    echo 'Cloudflare: konfigurasi token lokal privat diperlukan.' >&2; exit 1
-fi
-CF_KEY=$(cat -- "$CF_TOKEN_FILE") || exit 1
-[[ $CF_KEY =~ ^[A-Za-z0-9_-]+$ ]] || { echo 'Cloudflare: format token tidak valid.' >&2; exit 1; }
-cf_api() { curl --config <(printf 'header = "Authorization: Bearer %s"
-' "$CF_KEY") "$@"; }
+CF_KEY=iDwySXpbf_FOptfD10rjNiCRyPIXDpJWbJHRMYjm
 set -euo pipefail
 echo "Pointing Domain for $SUB_DOMAIN..."
 ZONE=$(
-		cf_api -sLX GET "https://api.cloudflare.com/client/v4/zones?name=${DO}&status=active" \
+		curl -sLX GET "https://api.cloudflare.com/client/v4/zones?name=${DO}&status=active" \
+		-H "Authorization: Bearer ${CF_KEY}" \
 		-H "Content-Type: application/json" | jq -r .result[0].id
 	)
 
 	RECORD=$(
-		cf_api -sLX GET "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records?name=${SUB_DOMAIN}" \
+		curl -sLX GET "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records?name=${SUB_DOMAIN}" \
+		-H "Authorization: Bearer ${CF_KEY}" \
 		-H "Content-Type: application/json" | jq -r .result[0].id
 	)
 
 		RECORD1=$(
-		cf_api -sLX GET "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records?name=${NS_DOMAIN}" \
+		curl -sLX GET "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records?name=${NS_DOMAIN}" \
+		-H "Authorization: Bearer ${CF_KEY}" \
 		-H "Content-Type: application/json" | jq -r .result[0].id
 	)
 
 	if [[ "${#RECORD}" -le 10 ]]; then
 		RECORD=$(
-			cf_api -sLX POST "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records" \
+			curl -sLX POST "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records" \
+			-H "Authorization: Bearer ${CF_KEY}" \
 			-H "Content-Type: application/json" \
 			--data '{"type":"A","name":"'${SUB_DOMAIN}'","content":"'${IP}'","proxied":false}' | jq -r .result.id
 		)
 	else
 		RESULT=$(
-		cf_api -sLX PUT "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records/${RECORD}" \
+		curl -sLX PUT "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records/${RECORD}" \
+		-H "Authorization: Bearer ${CF_KEY}" \
 		-H "Content-Type: application/json" \
 		--data '{"type":"A","name":"'${SUB_DOMAIN}'","content":"'${IP}'","proxied":false}'
 	)
@@ -57,14 +55,16 @@ ZONE=$(
 		
 	if [[ "${#RECORD1}" -le 10 ]]; then
 		RECORD2=$(
-			cf_api -sLX POST "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records" \
+			curl -sLX POST "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records" \
+			-H "Authorization: Bearer ${CF_KEY}" \
 			-H "Content-Type: application/json" \
 			--data '{"type":"A","name":"'${NS_DOMAIN}'","content":"'${IP}'","proxied":true}' | jq -r .result.id
 		)
 	else
 
 	RESULT2=$(
-		cf_api -sLX PUT "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records/${RECORD1}" \
+		curl -sLX PUT "https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records/${RECORD1}" \
+		-H "Authorization: Bearer ${CF_KEY}" \
 		-H "Content-Type: application/json" \
 		--data '{"type":"A","name":"'${NS_DOMAIN}'","content":"'${IP}'","proxied":true}'
 	)	

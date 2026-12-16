@@ -1,19 +1,12 @@
 [Unit]
 Description=Limit Usage Xray Service
-# FighterTunnel
+Documentation=FighterTunnel
 After=syslog.target network-online.target
-
-StartLimitIntervalSec=120s
-StartLimitBurst=5
 
 [Service]
 User=root
 NoNewPrivileges=true
 ExecStart=/etc/xray/limit.vless
-
-Restart=always
-RestartSec=10s
-KillMode=control-group
 
 [Install]
 WantedBy=multi-user.target

@@ -1,855 +1,113 @@
 #!/bin/bash
-# Same entry points and delay as the original limit-ip command.
-case "${1:-}" in
-    vmip|vlip|trip) ;;
-    *) exit 0 ;;
-esac
-if [[ $# -lt 2 ]]; then sleep 10; fi
 
-# python3 is already installed by v5.sh. No new service or dependency.
-exec python3 - "$@" <<'PY'
-import collections
-import copy
-import datetime
-import hashlib
-import time
-import fcntl
-import html
-import ipaddress
-import json
-import os
-from pathlib import Path
-import re
-import stat
-import subprocess
-import sys
-import tempfile
-
-PROTOCOL = {'vmip': 'vmess', 'vlip': 'vless', 'trip': 'trojan'}[sys.argv[1]]
-MARKERS = {'vmess': '###', 'vless': '#&', 'trojan': '#!', 'shadowsocks': '#!#'}
-MARKER = MARKERS[PROTOCOL]
-CONFIG = Path('/etc/xray/config.json')
-LOCK_DB = Path('/etc/xray/.lock.db')
-LIMIT_DIR = Path('/etc/kyt/limit') / PROTOCOL / 'ip'
-ACCESS_LOG = Path('/var/log/xray/access.log')
-BOT_DB = Path('/etc/bot/.bot.db')
-# Also used by the optional quota optimization; original quota/menu do not
-# participate in this lock. Never change the existing account DB format.
-MUTEX = Path('/run/lock/autoscript-xray-quota.lock')
-HEADERS = b'#vmess\n#vless\n#trojan\n'
-MARKER_RE = re.compile(r'^(###|#&|#!#|#!)[ \t]+(\S+)[ \t]+(\S+)[ \t]*$')
-PERSIST = Path('/var/lib/autoscript-limit-ip/state.json')
-RUNTIME = Path('/run/autoscript-limit-ip') / (PROTOCOL + '.json')
-ACCOUNT_DB = Path('/etc') / PROTOCOL / ('.' + PROTOCOL + '.db')
-QUOTA_DIR = Path('/etc') / PROTOCOL
-USAGE_DIR = Path('/etc/limit') / PROTOCOL
-WINDOW, GRACE, CHECKS = 15, 60, 3
-DURATIONS = (60, 300, 900, 1800)
-LOG_RE = re.compile(r'^\s*(\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2})(?:\.\d+)?\s+(?:from\s+)?(\S+)\s+accepted\s+\S+.*?\s+email:\s+(\S+)\s*$')
-
-
-def warn(message):
-    print('limit-ip: ' + message, file=sys.stderr)
-
-
-def source_ip(endpoint):
-    # Xray may print tcp:IP:port, tcp://IP:port or Go net.Addr IP:port.
-    endpoint = re.sub(r'^(?:tcp|udp):(?://)?', '', endpoint)
-    if endpoint.startswith('['):
-        match = re.fullmatch(r'\[([^\]]+)\](?::[0-9]+)?', endpoint)
-        if not match:
-            return None
-        host = match.group(1)
-    elif endpoint.count(':') == 1 and endpoint.rsplit(':', 1)[1].isdigit():
-        host = endpoint.rsplit(':', 1)[0]
-    else:
-        # Go uses brackets for IPv6 with a port. Bare IPv6 is an address.
-        host = endpoint
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return None
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-        ip = ip.ipv4_mapped
-    # Loopback is the local proxy, not a distinct client IP. Same principle
-    # as the existing read-only cek-multilogin menu.
-    if ip.is_loopback or ip.is_unspecified:
-        return None
-    return str(ip)
-
-
-def marker_rows(config):
-    rows = collections.defaultdict(list)
-    lines = config.decode('utf-8').splitlines(keepends=True)
-    for i, line in enumerate(lines):
-        match = MARKER_RE.fullmatch(line.rstrip('\r\n'))
-        if match:
-            marker, user, expiry = match.groups()
-            rows[(marker, user)].append((i, expiry))
-    return lines, rows
-
-
-def get_limits(rows):
-    limits = {}
-    # No filename glob expansion, regex username lookup or external cat.
-    for marker, user in rows:
-        if marker != MARKER or user in ('.', '..') or '/' in user:
-            continue
-        if any((other, user) in rows for other in MARKERS.values() if other != MARKER):
-            # The stock config has no protocol-specific inbound tags; a
-            # duplicate email across protocols cannot be attributed safely.
-            warn('ambiguous email across protocols; skipped: ' + repr(user))
-            continue
-        try:
-            value = (LIMIT_DIR / user).read_text().strip()
-        except FileNotFoundError:
-            continue
-        except (OSError, UnicodeError) as exc:
-            warn('cannot read limit for ' + repr(user) + ': ' + str(exc))
-            continue
-        if not re.fullmatch(r'[0-9]+', value):
-            warn('invalid IP limit; skipped: ' + repr(user))
-            continue
-        try:
-            limits[user] = int(value)
-        except ValueError:
-            warn('invalid IP limit; skipped: ' + repr(user))
-    return limits
-
-
-def cursor_digest(stream, offset):
-    # Check both ends of the previously scanned prefix. Inode/size alone
-    # cannot detect copytruncate followed by rapid regrowth.
-    stream.seek(0)
-    head = stream.read(min(256, offset))
-    stream.seek(max(0, offset-256))
-    tail = stream.read(min(256, offset))
-    return hashlib.sha256(head + tail).hexdigest()
-
-
-def read_events(limits, after, until, runtime=None):
-    events = collections.defaultdict(dict)
-    first = datetime.datetime.fromtimestamp(max(after, until-WINDOW)).strftime('%Y/%m/%d %H:%M:%S')
-    last = datetime.datetime.fromtimestamp(until).strftime('%Y/%m/%d %H:%M:%S')
-    stamps = {}
-    snapshot = RUNTIME.parent / 'access-before-clean.log'
-    sources = [ACCESS_LOG]
-    try:
-        meta = snapshot.lstat()
-        if (stat.S_ISREG(meta.st_mode) and meta.st_size <= 2*1024*1024
-                and -2 <= until - meta.st_mtime <= WINDOW+2):
-            sources.insert(0, snapshot)
-    except FileNotFoundError:
-        pass
-    previous = runtime.pop('cursor', None) if runtime is not None else None
-    next_cursor = None
-    for source in sources:
-        with source.open('rb') as stream:
-            meta = os.fstat(stream.fileno())
-            size = meta.st_size
-            offset = 0
-            if source == ACCESS_LOG and isinstance(previous, dict):
-                old = previous.get('offset')
-                if (previous.get('until') == after and previous.get('dev') == meta.st_dev
-                        and previous.get('ino') == meta.st_ino and type(old) is int
-                        and 0 < old <= size and cursor_digest(stream, old) == previous.get('digest')):
-                    offset = old
-            # Guard against truncation/regrowth while reading, as far as a
-            # non-cooperating log writer can be checked without freezing it.
-            initial_guard = cursor_digest(stream, offset) if offset else None
-            stream.seek(offset)
-            remaining = size-offset
-            position = offset
-            checkpoint = None
-            while remaining:
-                raw = stream.readline(remaining)
-                if not raw:
-                    break
-                begin = position
-                position += len(raw)
-                remaining -= len(raw)
-                if not raw.endswith(b'\n'):
-                    if checkpoint is None: checkpoint = begin
-                    continue
-                match = LOG_RE.fullmatch(raw.decode('utf-8', errors='replace').rstrip('\r\n'))
-                if not match:
-                    continue
-                stamp, endpoint, user = match.groups()
-                if stamp > last:
-                    # Never advance past a future timestamp, even for an
-                    # account without a limit in this particular sample.
-                    if checkpoint is None: checkpoint = begin
-                    continue
-                if user not in limits or not first < stamp:
-                    continue
-                try:
-                    if stamp not in stamps:
-                        stamps[stamp] = int(datetime.datetime.strptime(stamp, '%Y/%m/%d %H:%M:%S').timestamp())
-                    ts = stamps[stamp]
-                except (ValueError, OverflowError, OSError):
-                    continue
-                if not after < ts <= until or ts < until - WINDOW + 1:
-                    continue
-                ip = source_ip(endpoint)
-                if ip is not None:
-                    events[user][ip] = max(ts, events[user].get(ip, 0))
-            if (remaining or os.fstat(stream.fileno()).st_size < size or
-                    (initial_guard is not None and cursor_digest(stream, offset) != initial_guard)):
-                warn('access log truncated during scan; discard sample')
-                return {}
-            if source == ACCESS_LOG:
-                end = size if checkpoint is None else checkpoint
-                next_cursor = {'dev': meta.st_dev, 'ino': meta.st_ino, 'offset': end,
-                               'until': until, 'digest': cursor_digest(stream, end)}
-    if runtime is not None and next_cursor is not None:
-        runtime['cursor'] = next_cursor
-    return events
-
-
-def candidates(runtime, limits, events, now):
-    # Every valid sample must independently show fresh traffic from > limit
-    # of the SAME addresses. A changing set or empty sample breaks the streak.
-    # This is deliberately conservative: access logs are not live sessions.
-    old = runtime.get('users', {})
-    current = {}
-    violations = []
-    for user, ips in events.items():
-        limit = limits[user]
-        if len(ips) <= limit:
-            continue
-        prior = old.get(user, {})
-        common = set(prior.get('ips', [])) & set(ips)
-        if (prior.get('limit') == limit and len(common) > limit
-                and 0 < now - prior.get('last', 0) <= WINDOW):
-            item = {'ips': sorted(common), 'since': prior['since'], 'checks': prior['checks'] + 1,
-                    'last': now, 'limit': limit}
-        else:
-            item = {'ips': sorted(ips), 'since': now, 'checks': 1, 'last': now, 'limit': limit}
-        current[user] = item
-        if item['checks'] >= CHECKS and now - item['since'] >= GRACE:
-            violations.append((user, limit, len(item['ips'])))
-    runtime['users'] = current
-    return violations
-
-
-def account_change(config, user):
-    lines, rows = marker_rows(config)
-    entries = rows.get((MARKER, user), [])
-    if not entries or any((other, user) in rows for other in MARKERS.values() if other != MARKER):
-        return None
-    credentials = set()
-    remove = set()
-    fragments = []
-    anchors = {'vmess': ('#vmess', '#vmessgrpc'), 'vless': ('#vless', '#vlessgrpc'), 'trojan': ('#trojanws', '#trojangrpc')}[PROTOCOL]
-    key = 'password' if PROTOCOL == 'trojan' else 'id'
-    for index, expiry in entries:
-        if index + 1 >= len(lines):
-            return None
-        client = lines[index + 1].strip()
-        # The original menu writes the marker followed by a },{ client
-        # line, whose closing brace is on the next structural line.
-        if not client.startswith('},{'):
-            return None
-        fragment = client[2:]
-        try:
-            try:
-                obj = json.loads(fragment)
-            except json.JSONDecodeError:
-                obj = json.loads(fragment + '}')
-        except (ValueError, TypeError):
-            return None
-        if not isinstance(obj, dict) or obj.get('email') != user:
-            return None
-        credential = obj.get(key)
-        if not isinstance(credential, str) or not credential or any(c.isspace() for c in credential):
-            return None
-        anchor = next((line.strip() for line in reversed(lines[:index]) if line.strip() in anchors), None)
-        if anchor is None or any(x[0] == anchor for x in fragments):
-            return None
-        fragments.append([anchor, lines[index], lines[index + 1]])
-        credentials.add((expiry, credential))
-        remove.update((index, index + 1))
-    if len(credentials) != 1:
-        return None
-    expiry, credential = credentials.pop()
-    record = f'{MARKER} {user} {expiry} {credential}'
-    return ''.join(line for i, line in enumerate(lines) if i not in remove).encode('utf-8'), record, fragments
-
-
-def read_lock():
-    try:
-        return LOCK_DB.read_bytes()
-    except FileNotFoundError:
-        return None
-
-
-def lock_change(old, record):
-    lines = (old or HEADERS).decode('utf-8').splitlines(keepends=True)
-    header = '#' + PROTOCOL
-    positions = [i for i, line in enumerate(lines) if line.rstrip('\r\n') == header]
-    if len(positions) != 1:
-        return None
-    if any(line.split()[:2] == record.split()[:2] for line in lines):
-        return None
-    index = positions[0]
-    if not lines[index].endswith('\n'):
-        lines[index] += '\n'
-    lines.insert(index + 1, record + '\n')
-    return ''.join(lines).encode('utf-8')
-
-
-def atomic_write(path, content):
-    # Keep mode/ownership of existing files, including paths used by menu.
-    path = path.resolve()
-    try:
-        original = path.stat()
-    except FileNotFoundError:
-        original = None
-    fd, name = tempfile.mkstemp(prefix='.' + path.name + '.limit-ip-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'wb') as stream:
-            if original:
-                os.fchown(stream.fileno(), original.st_uid, original.st_gid)
-                os.fchmod(stream.fileno(), stat.S_IMODE(original.st_mode))
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(name, path)
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
-
-
-NOTIFICATIONS = []
-
-def notify(user, limit, count, message):
-    NOTIFICATIONS.append((user,limit,count,message))
-
-def send_notification(user, limit, count, message):
-    try:
-        bot = next(line.split() for line in BOT_DB.read_text().splitlines() if line.startswith('#bot# '))
-        key, chat = bot[1:3]
-    except (OSError, UnicodeError, StopIteration, ValueError):
-        return
-    text = ('\n<code>────────────────────</code>\n'
-            '<b>⚠️ NOTIFICATIONS MULTI LOGIN ⚠️</b>\n'
-            f'<code>{html.escape(message)}</code>\n'
-            '<code>────────────────────</code>\n'
-            f'<code>Username  : </code><code>{html.escape(user)}</code>\n'
-            f'<code>Limit Ip    : </code><code>{limit}</code>\n'
-            f'<code>Login Ip    : </code><code>{count}</code>\n'
-            '<code>────────────────────</code>\n')
-    try:
-        subprocess.run(['curl', '-s', '--max-time', '10', '--data-urlencode', 'chat_id=' + chat,
-                        '--data-urlencode', 'disable_web_page_preview=1', '--data-urlencode', 'text=' + text,
-                        '--data-urlencode', 'parse_mode=html', 'https://api.telegram.org/bot' + key + '/sendMessage'],
-                       stdout=subprocess.DEVNULL, check=False, timeout=12)
-    except (OSError, subprocess.SubprocessError):
-        warn('Telegram notification could not be sent')
-
-
-def load(path, default):
-    try:
-        value = json.loads(path.read_text())
-    except FileNotFoundError:
-        return default
-    if not isinstance(value, dict):
-        raise ValueError('invalid state: ' + str(path))
-    return value
-
-
-def save(path, data):
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    atomic_write(path, (json.dumps(data, separators=(',', ':'), sort_keys=True) + '\n').encode())
-    if path == PERSIST:
-        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try: os.fsync(fd)
-        finally: os.close(fd)
-
-
-def stamp():
-    # A writer outside this worker (legacy menu/bot/quota/restore) may replace
-    # a record with an identical manual lock. Never assume ownership then.
-    try:
-        with LOCK_DB.open('rb') as stream:
-            st = os.fstat(stream.fileno())
-            data = stream.read()
-        return [st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, hashlib.sha256(data).hexdigest()]
-    except FileNotFoundError:
-        return None
-
-
-def reconcile(state):
-    current = stamp()
-    if state.get('stamp') != current:
-        for item in state['accounts'].values():
-            if item.get('pending'):
-                item.pop('pending')
-                warn('external lock database change; auto unlock cancelled for safety')
-        state['stamp'] = current
-        save(PERSIST, state)
-
-
-def identity(user, record):
-    # Do not auto restore trial or undocumented accounts: the trial timer may
-    # expire before the date marker. Require the original membership DB.
-    fields = record.split()
-    if len(fields) != 4:
-        return False
-    expiry = datetime.date.fromisoformat(fields[2])
-    if expiry <= datetime.date.today():
-        return False
-    try:
-        rows = [line.split() for line in ACCOUNT_DB.read_text().splitlines()]
-    except FileNotFoundError:
-        return False
-    return [row[:4] for row in rows if row[:2] == fields[:2]] == [fields]
-
-
-def unsigned(path):
-    text = path.read_text().strip()
-    if not re.fullmatch(r'[0-9]+', text):
-        raise ValueError('invalid quota: ' + str(path))
-    return int(text)
-
-
-def quota_status(user, record, live=False):
-    # The membership DB records quota in GB; use it only to distinguish a
-    # genuinely unlimited account from a missing/emptied quota file.
-    if not identity(user, record):
-        return None
-    fields = record.split()
-    row = next(line.split() for line in ACCOUNT_DB.read_text().splitlines() if line.split()[:4] == fields)
-    if len(row) < 5 or not re.fullmatch(r'[0-9]+', row[4]):
-        return None
-    qpath = QUOTA_DIR / user
-    try:
-        cap = unsigned(qpath)
-    except FileNotFoundError:
-        return [0, 0] if int(row[4]) == 0 else None
-    if cap <= 1:
-        return [0, 0] if int(row[4]) == 0 else None
-    used = unsigned(USAGE_DIR / user)
-    if live:
-        name = 'user>>>' + user + '>>>traffic>>>downlink'
-        res = subprocess.run(['xray', 'api', 'stats', '--server=127.0.0.1:10000', '-name', name],
-                             capture_output=True, text=True, timeout=8)
-        if res.returncode:
-            return None
-        response = json.loads(res.stdout)
-        entry = response.get('stat') if isinstance(response, dict) else None
-        if not isinstance(entry, dict):
-            return None
-        value = str(entry.get('value', 0))
-        if entry.get('name') != name or not re.fullmatch(r'[0-9]+', value):
-            return None
-        used += int(value)
-    return [cap, used]
-
-
-CHECKPOINT_FD = None
-
-
-def checkpoint_peers():
-    if CHECKPOINT_FD is None: return
-    for proto in ('vmess','vless','trojan','shadowsocks'):
-        path = Path('/etc/xray/limit.' + proto)
-        try:
-            if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK): continue
-            if b'# AUTOSCRIPT_QUOTA_CHECKPOINT_V1' not in path.read_bytes().splitlines(): continue
-            if subprocess.run(['systemctl','is-active','--quiet','limit'+proto],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4).returncode: continue
-            # Existing shared lock is inherited; this mode must not change account status.
-            result = subprocess.run([str(path),'--checkpoint',str(CHECKPOINT_FD)], pass_fds=(CHECKPOINT_FD,))
-            if result.returncode: warn('quota checkpoint incomplete for '+proto)
-        except (OSError, subprocess.SubprocessError): warn('quota checkpoint unavailable for '+proto)
-
-
-def pending_restart_path():
-    return MUTEX.parent.parent / 'autoscript-xray-quota-restart.pending'
-
-
-def restart():
-    # All cooperating quota/IP workers share one apply marker. A successful
-    # restart applies the latest committed config and clears prior failures.
-    pending = pending_restart_path()
-    try:
-        fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode): raise OSError('invalid restart marker')
-            os.utime(fd, None)
-        finally: os.close(fd)
-    except OSError:
-        warn('could not persist Xray apply intent')
-        # Still attempt the enforcement restart, not leave the old config live.
-    checkpoint_peers()
-    try:
-        ok = subprocess.run(['systemctl', 'restart', 'xray'], stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, check=False, timeout=30).returncode == 0
-        if ok:
-            try: pending.unlink(missing_ok=True)
-            except OSError: warn('could not clear Xray apply intent')
-        if not ok:
-            try: os.utime(pending, None, follow_symlinks=False)
-            except OSError: pass
-        return ok
-    except (OSError, subprocess.SubprocessError):
-        try: os.utime(pending, None, follow_symlinks=False)
-        except OSError: pass
-        return False
-
-
-def retry_pending_restart():
-    pending = pending_restart_path()
-    try:
-        st = pending.lstat()
-        if not stat.S_ISREG(st.st_mode) or time.time() - st.st_mtime < 30: return True
-        status = subprocess.run(['systemctl','is-active','xray'], capture_output=True, text=True, timeout=4).stdout.strip()
-        if status != 'active' and not (status == 'failed' and subprocess.run(
-                ['systemctl','is-enabled','--quiet','xray'], stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, timeout=4).returncode == 0):
-            return True  # never start an intentionally stopped service
-        return restart()
-    except FileNotFoundError:
-        return True
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-def change_files(old_config, old_lock, new_config, new_lock):
-    # Validate structure as stock Xray JSON with comment lines removed.
-    json.loads(re.sub(r'(?m)^\s*#.*\n', '', new_config.decode()))
-    if CONFIG.read_bytes() != old_config or read_lock() != old_lock:
-        return False
-    atomic_write(LOCK_DB, new_lock)
-    try:
-        if CONFIG.read_bytes() != old_config or read_lock() != new_lock:
-            raise RuntimeError('config changed during operation')
-        atomic_write(CONFIG, new_config)
-    except (OSError, RuntimeError):
-        if read_lock() == new_lock:
-            if old_lock is None: LOCK_DB.unlink()
-            else: atomic_write(LOCK_DB, old_lock)
-        raise
-    return True
-
-
-def key_for(user):
-    return PROTOCOL + ':' + user
-
-
-def record_identity(record):
-    fields = record.split()
-    if len(fields) != 4: raise ValueError('invalid record')
-    return hashlib.sha256(('\0'.join((PROTOCOL, fields[1], fields[3]))).encode()).hexdigest()
-
-
-def new_batch(state):
-    config, lock = CONFIG.read_bytes(), read_lock()
-    return {'old_config': config, 'old_lock': lock, 'config': config, 'lock': lock,
-            'original_state': copy.deepcopy(state), 'actions': []}
-
-
-def enforce(state, batch, user, limit, count):
-    change = account_change(batch['config'], user)
-    if change is None:
-        return
-    new_config, record, fragments = change
-    new_lock = lock_change(batch['lock'], record)
-    if new_lock is None:
-        return
-    # Keep the original fail-closed quota and trial eligibility rules.
-    try:
-        quota = quota_status(user, record, live=True)
-    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
-        quota = None
-    if quota and quota[0] and quota[1] >= quota[0]:
-        return
-    key = key_for(user)
-    strike = int(state['accounts'].get(key, {}).get('strikes', 0)) + 1
-    state['accounts'][key] = {'strikes': strike, 'identity': record_identity(record)}
-    batch['config'], batch['lock'] = new_config, new_lock
-    batch['actions'].append((user, limit, count, record, fragments, quota))
-
-
-def restore(state, batch, key, item, now):
-    pending = item.get('pending')
-    if not pending or now < pending['due']:
-        return
-    user = key.split(':', 1)[1]
-    record = pending['record']
-    if not 1 <= item['strikes'] <= 4:
-        return
-    lines, rows = marker_rows(batch['config'])
-    lock_lines = (batch['lock'] or b'').decode().splitlines(keepends=True)
-    matches = [i for i,line in enumerate(lock_lines) if line.split()[:2] == [MARKER,user]]
-    try:
-        quota = quota_status(user, record)
-        eligible = (quota is not None and quota[0] == pending['quota_cap'] and
-                    (not quota[0] or max(quota[1], pending['quota_floor']) < quota[0])
-                    and (LIMIT_DIR / user).is_file())
-    except (OSError, ValueError, TypeError):
-        eligible = False
-    if (not eligible or len(matches) != 1 or lock_lines[matches[0]].strip() != record
-            or any((marker,user) in rows for marker in MARKERS.values())):
-        item.pop('pending', None)
-        return
-    for anchor, marker_line, client_line in pending['fragments']:
-        positions = [i for i,line in enumerate(lines) if line.strip() == anchor]
-        if len(positions) != 1:
-            item.pop('pending', None)
-            return
-        lines[positions[0]+1:positions[0]+1] = [marker_line,client_line]
-    batch['config'] = ''.join(lines).encode()
-    batch['lock'] = ''.join(line for i,line in enumerate(lock_lines) if i != matches[0]).encode()
-    item['recovery'] = pending
-    item.pop('pending', None)
-    batch['actions'].append((user, quota, pending))
-
-
-def commit_batch(state, batch, unlocking=False):
-    # One snapshot and one restart per protocol/phase. No new timer or service.
-    original = batch['original_state']
-    old_config, old_lock = batch['old_config'], batch['old_lock']
-    new_config, new_lock = batch['config'], batch['lock']
-    actions = batch['actions']
-    if (stamp() != original.get('stamp') or CONFIG.read_bytes() != old_config
-            or read_lock() != old_lock):
-        # Menu/bot may ignore our mutex; discard the entire staged change.
-        reconcile(original)
-        return True
-    if not actions:
-        if state != original:
-            save(PERSIST, state)
-        return True
-    json.loads(re.sub(r'(?m)^\s*#.*\n', '', new_config.decode()))
-    if unlocking:
-        # Recheck each account and cap before publishing the combined unlock.
-        # Fail the batch safely if a legacy writer changed eligibility meanwhile.
-        for user, _, pending in actions:
-            try:
-                quota = quota_status(user, pending['record'])
-                if (quota is None or quota[0] != pending['quota_cap'] or
-                        (quota[0] and max(quota[1], pending['quota_floor']) >= quota[0]) or
-                        not (LIMIT_DIR / user).is_file()):
-                    return True
-                if quota[0] and quota[1] < pending['quota_floor']:
-                    atomic_write(USAGE_DIR / user, (str(pending['quota_floor']) + '\n').encode())
-            except (OSError, ValueError, TypeError):
-                return True
-    # Journal every intent before publishing. No pending auto-unlock is
-    # granted for a new lock until the single restart succeeds.
-    if stamp() != original.get('stamp'):
-        reconcile(original)
-        return True
-    save(PERSIST, state)
-    if not change_files(old_config, old_lock, new_config, new_lock):
-        reconcile(original)
-        save(PERSIST, original)
-        return True
-    state['stamp'] = stamp()
-    if read_lock() != new_lock or CONFIG.read_bytes() != new_config:
-        reconcile(state)
-        save(PERSIST, state)
-        return False
-    if unlocking:
-        save(PERSIST, state)
-    ok = restart()
-    if unlocking:
-        if not ok:
-            # Roll back the whole unlock batch, never partially grant access.
-            if change_files(new_config, new_lock, old_config, old_lock):
-                state['stamp'] = stamp(); save(PERSIST, state); restart()
-            return False
-        for user, _, _ in actions:
-            item = state['accounts'][key_for(user)]
-            item.pop('recovery', None)
-            notify(user, 0, 0, 'Auto unlock berhasil; lock ke-' + str(item['strikes']))
-    else:
-        # Preserve the known quota floor for every locked account. Counters
-        # are lost on restart as before; this is not a full counter checkpoint.
-        applied_at = int(time.time())
-        for user, limit, count, record, fragments, quota in actions:
-            item = state['accounts'][key_for(user)]
-            strike = item['strikes']
-            if ok and quota is not None and quota[0]:
-                try:
-                    path = USAGE_DIR / user
-                    if unsigned(QUOTA_DIR / user) == quota[0] and unsigned(path) < quota[1]:
-                        atomic_write(path, (str(quota[1]) + '\n').encode())
-                except (OSError, ValueError):
-                    quota = None
-            if (ok and strike <= len(DURATIONS) and quota is not None
-                    and stamp() == state['stamp']):
-                item['pending'] = {'record': record, 'fragments': fragments,
-                                   'due': applied_at + DURATIONS[strike-1],
-                                   'quota_floor': quota[1], 'quota_cap': quota[0]}
-            message = 'Lock ke-' + str(strike) + ('; auto unlock ' + str(DURATIONS[strike-1]//60) + ' menit' if item.get('pending') else '; unlock manual admin')
-            notify(user, limit, count, message)
-    reconcile(state)
-    save(PERSIST, state)
-    return ok
-
-
-def manual_operation(state, user, action):
-    # Trusted admin operations take the SAME mutex in main(). Cancel only
-    # this account's pending auto-unlock, not other owned locks.
-    old_config, old_lock = CONFIG.read_bytes(), read_lock()
-    lines, rows = marker_rows(old_config)
-    lock_lines = (old_lock or HEADERS).decode().splitlines(keepends=True)
-    matches = [i for i, line in enumerate(lock_lines) if line.split()[:2] == [MARKER,user]]
-    item = state['accounts'].get(key_for(user), {})
-    if action == '--manual-lock':
-        if len(matches) == 1 and (MARKER,user) not in rows:
-            record = lock_lines[matches[0]].strip()
-            fields = record.split()
-            if len(fields) != 4: return 1
-            item.pop('pending',None); item.pop('recovery',None)
-            if item: state['accounts'][key_for(user)] = item
-            save(PERSIST,state)
-            print(fields[2]); return 0
-        change = account_change(old_config,user)
-        if change is None: return 1
-        new_config, record, _ = change
-        new_lock = lock_change(old_lock,record)
-        if new_lock is None: return 1
-    else:
-        if len(matches) != 1 or any((m,user) in rows for m in MARKERS.values()): return 1
-        record = lock_lines[matches[0]].strip()
-        fields = record.split()
-        if len(fields) != 4: return 1
-        expiry, credential = fields[2:]
-        datetime.date.fromisoformat(expiry)
-        anchors = {'vmess': ('#vmess','#vmessgrpc'), 'vless': ('#vless','#vlessgrpc'),
-                   'trojan': ('#trojanws','#trojangrpc')}[PROTOCOL]
-        # Reuse the exact original fragments for our own timed lock, when
-        # available. Otherwise reproduce the original manual unlock fields.
-        pending = item.get('pending') or item.get('recovery')
-        if pending and pending.get('record') == record:
-            fragments = pending['fragments']
-        else:
-            client = {'password' if PROTOCOL == 'trojan' else 'id': credential}
-            if PROTOCOL == 'vmess': client['alterId'] = 0
-            client['email'] = user
-            client_line = '},' + json.dumps(client,separators=(',',':'))[:-1] + '\n'
-            fragments = [(a,record.rsplit(' ',1)[0]+'\n',client_line) for a in anchors]
-        for anchor, marker_line, client_line in fragments:
-            positions = [i for i,line in enumerate(lines) if line.strip() == anchor]
-            if anchor not in anchors or len(positions) != 1: return 1
-            lines[positions[0]+1:positions[0]+1] = [marker_line,client_line]
-        new_config = ''.join(lines).encode()
-        new_lock = ''.join(line for i,line in enumerate(lock_lines) if i != matches[0]).encode()
-    fields = record.split()
-    if len(fields) != 4 or stamp() != state.get('stamp'): return 1
-    # Persist cancellation for the target before changing any account data.
-    # Keep strikes, so an admin unlock does not reset punishment history.
-    item.pop('pending',None); item.pop('recovery',None)
-    if item: state['accounts'][key_for(user)] = item
-    save(PERSIST,state)
-    if not change_files(old_config,old_lock,new_config,new_lock): return 1
-    if CONFIG.read_bytes() != new_config or read_lock() != new_lock:
-        reconcile(state); return 1
-    state['stamp'] = stamp(); save(PERSIST,state)
-    if not restart():
-        if action == '--manual-unlock' and change_files(new_config,new_lock,old_config,old_lock):
-            state['stamp'] = stamp(); save(PERSIST,state); restart()
-        return 1
-    # Reconcile unexpected concurrent legacy writes, without granting trust
-    # to a lock database that no longer matches the committed state.
-    reconcile(state)
-    print(fields[2]); return 0
-
-
-def main():
-    global CHECKPOINT_FD
-    with MUTEX.open('a') as mutex:
-        fcntl.flock(mutex.fileno(), fcntl.LOCK_EX)
-        CHECKPOINT_FD = mutex.fileno()
-        if len(sys.argv) == 2 and not retry_pending_restart(): return 1
-        existing = read_lock()
-        if existing is None or not existing.strip():
-            atomic_write(LOCK_DB, HEADERS)
-        state = load(PERSIST, {'accounts': {}, 'stamp': None})
-        if not isinstance(state.get('accounts'), dict):
-            raise ValueError('invalid strike database')
-        reconcile(state)
-        now = int(time.time()) - 1  # exclude unfinished current second
-        runtime = load(RUNTIME, {'after': now, 'users': {}})
-        if len(sys.argv) > 2:
-            if len(sys.argv) != 4 or sys.argv[2] not in ('--admin-reset','--manual-lock','--manual-unlock') or os.geteuid() != 0:
-                return 1
-            user = sys.argv[3]
-            if not user or user in ('.','..') or '/' in user:
-                return 1
-            if sys.argv[2] in ('--manual-lock','--manual-unlock'):
-                result = manual_operation(state,user,sys.argv[2])
-                if result == 0: save(RUNTIME, {'after': now+1,'users': {}})
-                return result
-            # Explicit reset only after account is manually unlocked; cannot
-            # turn a permanent lock into a timed unlock.
-            _, rows = marker_rows(CONFIG.read_bytes())
-            if (MARKER,user) not in rows or any(line.split()[:2] == [MARKER,user] for line in (read_lock() or b'').decode().splitlines()):
-                warn('admin reset requires an unlocked account'); return 1
-            state['accounts'].pop(key_for(user),None); save(PERSIST,state)
-            save(RUNTIME, {'after': now+1, 'users': {}})
-            return 0
-        due = [(key,item) for key,item in state['accounts'].items()
-               if key.startswith(PROTOCOL+':') and item.get('pending') and now >= item['pending']['due']]
-        restored = bool(due)
-        if restored:
-            batch = new_batch(state)
-            for key,item in due:
-                restore(state,batch,key,item,now)
-            if not commit_batch(state,batch,unlocking=True): return 1
-        # Skip old observations after unlock, restart or clock discontinuity.
-        if restored or now <= runtime.get('after', now) or now - runtime.get('after',now) > WINDOW:
-            save(RUNTIME, {'after': now+1 if restored else now, 'users': {}})
-            return 0
-        if not LIMIT_DIR.is_dir() or not ACCESS_LOG.is_file():
-            save(RUNTIME, {'after': now, 'users': {}}); return 0
-        _, rows = marker_rows(CONFIG.read_bytes())
-        limits = get_limits(rows)
-        if limits:
-            events = read_events(limits, runtime['after'], now, runtime)
-        else:
-            runtime.pop('cursor', None)
-            events = {}
-        violations = candidates(runtime,limits,events,now)
-        runtime['after'] = now
-        save(RUNTIME,runtime)
-        if violations:
-            batch = new_batch(state)
-            for user,limit,count in sorted(violations):
-                if unsigned(LIMIT_DIR / user) != limit:
-                    continue
-                enforce(state,batch,user,limit,count)
-                runtime['users'].pop(user,None)
-            if not commit_batch(state,batch): return 1
-            save(RUNTIME,runtime)
-    return 0
-
-
-def heartbeat():
-    invocation = os.environ.get('INVOCATION_ID','')
-    if not re.fullmatch(r'[0-9a-f]{32}', invocation): return
-    if len(sys.argv) != 2: return  # no heartbeat from administrator CLI
-    directory = Path('/run/autoscript-heartbeat')
-    directory.mkdir(mode=0o700, exist_ok=True)
-    st = directory.lstat()
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077: return
-    tick = Path('/proc/uptime').read_text().split()[0]
-    atomic_write(directory/sys.argv[1], (invocation+' '+tick+'\n').encode())
-
-
-try:
-    result = main()
-    if result == 0:
-        try: heartbeat()
-        except OSError: warn('heartbeat write failed')
-    for notification in NOTIFICATIONS:
-        send_notification(*notification)
-    sys.exit(result)
-except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError) as exc:
-    warn(str(exc))
-    sys.exit(1)
-PY
+function send_log(){
+CHATID=$(grep -E "^#bot# " "/etc/bot/.bot.db" | cut -d ' ' -f 3)
+KEY=$(grep -E "^#bot# " "/etc/bot/.bot.db" | cut -d ' ' -f 2)
+TIME="10"
+URL="https://api.telegram.org/bot$KEY/sendMessage"
+TEXT="
+<code>────────────────────</code>
+<b>⚠️ NOTIFICATIONS MULTI LOGIN ⚠️</b>
+<code>────────────────────</code>
+<code>Username  : </code><code>$user</code>
+<code>Limit Ip    : </code><code>$iplimit</code>
+<code>Login Ip    : </code><code>$cekcek</code>
+<code>────────────────────</code>
+"
+curl -s --max-time $TIME -d "chat_id=$CHATID&disable_web_page_preview=1&text=$TEXT&parse_mode=html" $URL >/dev/null
+}
+function cek_lock() {
+cekcek=$(cat /etc/xray/.lock.db)
+if [[ $cekcek == "" ]]; then
+cat >/etc/xray/.lock.db <<EOF
+#vmess
+#vless
+#trojan
+EOF
+else
+echo -ne
+fi
+}
+function vmip(){
+#LIMITVMESSIP
+cek_lock
+sleep 10
+data=( `ls /etc/kyt/limit/vmess/ip`);
+#Created By Newbie Store
+    for user in "${data[@]}"
+    do
+        iplimit=$(cat /etc/kyt/limit/vmess/ip/$user)
+        ehh=$(cat /var/log/xray/access.log | grep -wE "$user" | cut -d " " -f 3 | sed 's/tcp://g' | cut -d ":" -f 1 | sort | uniq);
+        cekcek=$(echo -e "$ehh" | wc -l);
+        if [[ $cekcek -gt $iplimit ]]; then
+			uuid=$(grep -E "^},{" "/etc/xray/config.json" |  grep -i '"'"${user}"'"' | cut -d " " -f 2 | cut -d '"' -f 2 | uniq )
+			exp=$(grep -w "^### $user" "/etc/xray/config.json" | cut -d ' ' -f 3 | sort | uniq)
+				sed -i '/#vmess$/a\### '"$user $exp $uuid"'' /etc/xray/.lock.db
+				sed -i "/^### $user $exp/,/^},{/d" /etc/xray/config.json
+				echo -n > /var/log/xray/access.log
+                systemctl restart xray >> /dev/null 2>&1
+                send_log
+                else
+            echo -ne
+        fi
+        sleep 0.1
+    done
+}
+function vlip(){
+#LIMITVLESSIP
+cek_lock
+sleep 10
+data=( `ls /etc/kyt/limit/vless/ip`);
+#Created By Newbie Store
+    for user in "${data[@]}"
+    do
+        iplimit=$(cat /etc/kyt/limit/vless/ip/$user)
+        ehh=$(cat /var/log/xray/access.log | grep "$user" | cut -d " " -f 3 | sed 's/tcp://g' | cut -d ":" -f 1 | sort | uniq);
+        cekcek=$(echo -e "$ehh" | wc -l);
+        if [[ $cekcek -gt $iplimit ]]; then
+			uuid=$(grep -E "^},{" "/etc/xray/config.json" |  grep -i '"'"${user}"'"' | cut -d " " -f 2 | cut -d '"' -f 2 | uniq )
+			exp=$(grep -w "^#& $user" "/etc/xray/config.json" | cut -d ' ' -f 3 | sort | uniq)
+				sed -i '/#vless$/a\#& '"$user $exp $uuid"'' /etc/xray/.lock.db
+				sed -i "/^#& $user $exp/,/^},{/d" /etc/xray/config.json
+				echo -n > /var/log/xray/access.log
+                  systemctl restart xray >> /dev/null 2>&1
+                  send_log
+                else
+            echo -ne
+        fi
+        sleep 0.1
+    done
+}
+function trip(){
+#LIMITIPTROJAN
+cek_lock
+sleep 10
+data=( `ls /etc/kyt/limit/trojan/ip`);
+#Created By Newbie Store
+    for user in "${data[@]}"
+    do
+        iplimit=$(cat /etc/kyt/limit/trojan/ip/$user)
+        ehh=$(cat /var/log/xray/access.log | grep "$user" | cut -d " " -f 3 | sed 's/tcp://g' | cut -d ":" -f 1 | sort | uniq);
+        cekcek=$(echo -e "$ehh" | wc -l);
+        if [[ $cekcek -gt $iplimit ]]; then
+			uuid=$(grep -E "^},{" "/etc/xray/config.json" |  grep -i '"'"${user}"'"' | cut -d " " -f 2 | cut -d '"' -f 2 | uniq )
+			exp=$(grep -w "^#! $user" "/etc/xray/config.json" | cut -d ' ' -f 3 | sort | uniq)
+				sed -i '/#trojan$/a\#! '"$user $exp $uuid"'' /etc/xray/.lock.db
+				sed -i "/^#! $user $exp/,/^},{/d" /etc/xray/config.json
+				echo -n > /var/log/xray/access.log
+                  systemctl restart xray >> /dev/null 2>&1
+                  send_log
+                else
+            echo -ne
+        fi
+        sleep 0.1
+    done
+}
+
+if [[ ${1} == "vmip" ]]; then
+vmip
+elif [[ ${1} == "vlip" ]]; then
+vlip
+elif [[ ${1} == "trip" ]]; then
+trip
+fi

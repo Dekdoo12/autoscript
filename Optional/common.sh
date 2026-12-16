@@ -7,54 +7,7 @@ NG=/etc/nginx/conf.d/xray.conf
 REPO=${AUTOSCRIPT_REPO:-$(cat "$BASE/repo" 2>/dev/null)}
 REPO=${REPO:-https://raw.githubusercontent.com/Dekdoo12/autoscript/main}; REPO=${REPO%/}
 LOCAL=$(cat "$BASE/source" 2>/dev/null)
-asset() (
- local rel=$1 dest=$2 mode=${3:-644} tmp manifest pin expected actual rc
- [[ $rel =~ ^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$ && /$rel/ != */../* && /$rel/ != */./* ]] || return 1
- tmp=$(mktemp -d) || return 1
- trap 'rm -rf -- "$tmp"' EXIT
- manifest="$tmp/manifest"; pin="$BASE/release-manifest.sha256"
- if [[ -n $LOCAL && -d $LOCAL ]]; then
-   [[ -f "$LOCAL/$rel" && ! -L "$LOCAL/$rel" ]] && cp -- "$LOCAL/$rel" "$tmp/asset" || return 1
-   if [[ -e "$LOCAL/release-manifest.json" || -L "$LOCAL/release-manifest.json" ]]; then
-     [[ -f "$LOCAL/release-manifest.json" && ! -L "$LOCAL/release-manifest.json" ]] && cp -- "$LOCAL/release-manifest.json" "$manifest" || return 1
-   fi
- else
-   [[ $REPO == https://* ]] || return 1
-   curl -fLsS --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 --max-time 90 "$REPO/$rel" -o "$tmp/asset" || return 1
-   if ! curl -fLsS --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 --max-time 30 "$REPO/release-manifest.json" -o "$manifest"; then rm -f -- "$manifest"; fi
- fi
- if [[ -e "$pin" || -L "$pin" ]]; then
-   [[ -f "$pin" && ! -L "$pin" && -O "$pin" && $(stat -c %a "$pin") == 600 && -s "$manifest" ]] || return 1
-   expected=$(cat -- "$pin"); actual=$(sha256sum "$manifest"); actual=${actual%% *}
-   [[ $expected =~ ^[0-9a-f]{64}$ && $expected == "$actual" ]] || { echo 'Optional asset: pin manifest mismatch' >&2; return 1; }
- fi
- if [[ -e "$manifest" ]]; then
-   expected=$(jq -er --arg p "$rel" 'select(.schema==1)|.files[$p]|select(type=="string")' "$manifest") || return 1
-   actual=$(sha256sum "$tmp/asset"); actual=${actual%% *}
-   [[ $expected =~ ^[0-9a-f]{64}$ && $expected == "$actual" ]] || { echo 'Optional asset: SHA256 mismatch' >&2; return 1; }
- else
-   if [[ -e "$BASE/require-release-manifest" || -L "$BASE/require-release-manifest" ]]; then echo 'Optional asset: release manifest required' >&2; return 1; fi
-   echo 'Optional asset: legacy release without manifest; independent integrity unavailable' >&2
- fi
- [[ -s "$tmp/asset" ]] && install -m "$mode" "$tmp/asset" "$dest"
-)
-# Independent SHA256 pins are provisioned privately by the administrator.
-# Never execute/install a third-party asset after a configured pin fails.
-optional_external_verify() {
- local name=$1 file=$2 pin expected actual
- case "$name" in api-installer|udp-custom|udp-custom-config|noobzvpn-binary|noobzvpn-service|noobzvpn-config) ;; *) return 1;; esac
- [[ -s "$file" && -f "$file" && ! -L "$file" ]] || return 1
- pin="$BASE/dependency-pins/$name.sha256"
- if [[ -e "$pin" || -L "$pin" ]]; then
-   [[ -f "$pin" && ! -L "$pin" && -O "$pin" && $(stat -c %a "$pin") == 600 ]] || return 1
-   expected=$(cat -- "$pin"); actual=$(sha256sum "$file"); actual=${actual%% *}
-   [[ $expected =~ ^[0-9a-f]{64}$ && $expected == "$actual" ]] || { echo "Optional dependency: SHA256 mismatch ($name)" >&2; return 1; }
- elif [[ -e "$BASE/require-pinned-dependencies" || -L "$BASE/require-pinned-dependencies" ]]; then
-   echo "Optional dependency: pin required ($name)" >&2; return 1
- else
-   echo "Optional dependency: independent pin not configured ($name)" >&2
- fi
-}
+asset() { local rel=$1 dest=$2 tmp; tmp=$(mktemp) || return 1; if [[ -n $LOCAL && -f $LOCAL/$rel ]]; then cp "$LOCAL/$rel" "$tmp"; else curl -fLsS --retry 2 --connect-timeout 15 "$REPO/$rel" -o "$tmp"; fi && [[ -s $tmp ]] && install -m "${3:-644}" "$tmp" "$dest"; local r=$?; rm -f "$tmp"; return "$r"; }
 units() { case $1 in
  openvpn) printf '%s\n' openvpn-server@server-tcp.service openvpn-server@server-udp.service;;
  noobzvpn) echo noobzvpns.service;; slowdns) echo slowdns.service;; udp-custom) echo udp-custom.service;;
@@ -92,27 +45,14 @@ slow_fw() { fw "$1" filter INPUT -p udp --dport 5300 -m comment --comment autosc
 ovpn_fw() { local mode=$1; fw "$mode" filter INPUT -p tcp --dport 1194 -m comment --comment autoscript-openvpn -j ACCEPT && fw "$mode" filter INPUT -p udp --dport 2200 -m comment --comment autoscript-openvpn -j ACCEPT && fw "$mode" nat POSTROUTING -s 10.6.0.0/24 -m comment --comment autoscript-openvpn -j MASQUERADE && fw "$mode" nat POSTROUTING -s 10.7.0.0/24 -m comment --comment autoscript-openvpn -j MASQUERADE && netfilter-persistent save; }
 # Old releases had untagged SlowDNS rules in rc.local and firewall. Remove only exact legacy signatures.
 slow_legacy_off() { local i; if [[ -f /etc/rc.local ]]; then sed -i '\|^iptables -I INPUT -p udp --dport 5300 -j ACCEPT$|d; \|^iptables -t nat -I PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300$|d' /etc/rc.local; fi; fw off filter INPUT -p udp --dport 5300 -j ACCEPT || return; fw off nat PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300 || return; while read -r i; do [[ -z $i ]] || fw off nat PREROUTING -i "$i" -p udp --dport 53 -j REDIRECT --to-ports 5300 || return; done < <(ip -o link show | awk -F': ' '{print $2}' | cut -d@ -f1); netfilter-persistent save; }
-ss_change() (
- local lock_dir=${OPTIONAL_LOCK_DIR:-/run/lock}
- mkdir -p "$lock_dir" || return 1
- exec 8>"$lock_dir/autoscript-xray-quota.lock" || return 1
- flock -w 60 8 || { echo 'Quota/Smart IP sedang sibuk'; return 1; }
+ss_change() {
  local action=$1 tmp rc=0; tmp=$(mktemp -d) || return 1
-# Best-effort account checkpoint while the shared quota lock is held.
-for checkpoint_proto in vmess vless trojan shadowsocks; do
-    checkpoint_path="/etc/xray/limit.$checkpoint_proto"
-    [[ -x "$checkpoint_path" && ! -L "$checkpoint_path" ]] || continue
-    grep -Fxq '# AUTOSCRIPT_QUOTA_CHECKPOINT_V1' "$checkpoint_path" || continue
-    systemctl is-active --quiet "limit$checkpoint_proto" || continue
-    "$checkpoint_path" --checkpoint 8 || echo "Checkpoint quota tidak lengkap: $checkpoint_proto" >&2
-done
-
  cp -a "$XR" "$tmp/x" && cp -a "$NG" "$tmp/n" || { rm -rf "$tmp"; return 1; }
  [[ ! -f $SS ]] || cp -a "$SS" "$tmp/s"
  python3 "$LIB/ss-config.py" "$action" "$XR" "$NG" "$SS" && /usr/local/bin/xray run -test -config "$XR" && nginx -t && systemctl restart xray && systemctl reload nginx || rc=1
  if ((rc)); then cp -a "$tmp/x" "$XR"; cp -a "$tmp/n" "$NG"; if [[ -f $tmp/s ]]; then cp -a "$tmp/s" "$SS"; else rm -f "$SS"; fi; systemctl restart xray; systemctl reload nginx; fi
  rm -rf "$tmp"; return "$rc"
-)
+}
 ss_setup() { mkdir -p /etc/shadowsocks /etc/kyt/limit/shadowsocks/ip /etc/limit/shadowsocks || return; [[ -f /etc/shadowsocks/.shadowsocks.db ]] || printf '& plughin Account\n' >/etc/shadowsocks/.shadowsocks.db; if [[ ! -f $SS ]] && ! ss_present; then
     local secret; secret=$(openssl rand -hex 24) || return
     sed "s/1d1c1d94-6987-4658-a4dc-8821a30fe7e0/$secret/g" "$LIB/ss-template.json" >"$SS" || return

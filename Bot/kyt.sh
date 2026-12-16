@@ -1,102 +1,53 @@
 #!/bin/bash
-NS=$( cat /etc/xray/dns )
-PUB=$( cat /etc/slowdns/server.pub )
-domain=$(cat /etc/xray/domain)
-
-# Deteksi Sistem Operasi
-OS=$(grep -E '^ID=' /etc/os-release | cut -d '=' -f 2 | tr -d '"')
-VERSION=$(grep -E '^VERSION_ID=' /etc/os-release | cut -d '=' -f 2 | tr -d '"')
-# Fungsi untuk instalasi tanpa virtual environment
-install_without_env() {
-    echo "Sistem tidak mendukung virtual environment. Melanjutkan instalasi tanpa venv."
-cd /etc/systemd/system/
-rm -rf kyt.service
-cd
-cd /usr/bin
-rm -rf kyt >/dev/null
-rm kyt.* >/dev/null
-rm -rf bot >/dev/null
-rm bot.* >/dev/null
-rm *.session >/dev/null
-apt update -y && apt upgrade -y
-apt install neofetch -y
-apt install -y python3 python3-pip git
-cd /usr/bin
-wget https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Bot/bot.zip
-unzip bot.zip
-mv bot/* /usr/bin
-chmod +x /usr/bin/*
-rm -rf bot.zip
-clear
-wget https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Bot/kyt.zip
-unzip kyt.zip
-pip3 install -r kyt/requirements.txt
-}
-
-# Fungsi untuk instalasi dengan virtual environment
-install_with_env() {
-    echo "Sistem mendukung virtual environment. Melanjutkan instalasi dengan venv."
-    apt update -y && apt upgrade -y
-    apt install neofetch -y
-    apt install -y python3 python3-pip git unzip python3-full -y
-cd /etc/systemd/system/
-rm -rf kyt.service
-cd
-cd /usr/bin
-rm -rf kyt >/dev/null
-rm kyt.* >/dev/null
-rm -rf bot >/dev/null
-rm bot.* >/dev/null
-rm *.session >/dev/null
-    python3 -m venv kyt_env
-    source kyt_env/bin/activate
-    wget https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Bot/bot.zip
-    unzip bot.zip
-    mv bot/* /usr/bin
-    chmod +x /usr/bin/*
-    rm -rf bot.zip
-    wget https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Bot/kyt.zip
-    unzip kyt.zip
-    pip install --upgrade pip
-    pip install -r kyt/requirements.txt
-    deactivate
-}
-
-# Logika Deteksi Sistem Operasi
-# Logika Deteksi Sistem Operasi
-if [[ "$OS" == "debian" && "$VERSION" == "12" ]] || ([[ "$OS" == "ubuntu" ]] && [[ "$VERSION" =~ ^24\. ]]); then
-    ENV_PATH="/usr/bin/kyt_env/bin/python3"
-    install_with_env
-else
-    ENV_PATH="/usr/bin/python3"
-    install_without_env
+# Explicit bot installation only. Use an isolated Python environment on every OS.
+set -e
+[[ $EUID -eq 0 ]] || { echo "Jalankan sebagai root."; exit 1; }
+if [[ -e /usr/bin/kyt || -e /etc/systemd/system/kyt.service ]]; then
+    echo "Bot sudah terpasang. Gunakan menu Update Bot agar data tidak ditimpa."
+    exit 1
 fi
-
-
-# Melanjutkan sisa skrip (sama untuk semua sistem operasi)
-grenbo="\e[92;1m"
-NC='\e[0m'
-
-echo ""
-figlet SCRIPTUN VIP | lolcat
-echo -e "\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
-echo -e " \e[1;97;101m          ADD BOT PANEL          \e[0m"
-echo -e "\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
-echo -e "${grenbo}Tutorial Create Bot and ID Telegram${NC}"
-echo -e "${grenbo}[*] Create Bot and Token Bot : @BotFather${NC}"
-echo -e "${grenbo}[*] Info ID Telegram : @MissRose_bot , perintah /info${NC}"
-echo -e "\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
-read -e -p "[*] Input your Bot Token : " bottoken
-read -e -p "[*] Input Your ID Telegram :" admin
-echo -e BOT_TOKEN='"'$bottoken'"' >> /usr/bin/kyt/var.txt
-echo -e ADMIN='"'$admin'"' >> /usr/bin/kyt/var.txt
-echo -e DOMAIN='"'$domain'"' >> /usr/bin/kyt/var.txt
-echo -e PUB='"'$PUB'"' >> /usr/bin/kyt/var.txt
-echo -e HOST='"'$NS'"' >> /usr/bin/kyt/var.txt
-echo -e "#bot# $bottoken $admin" >/etc/bot/.bot.db
-clear
-
-cat > /etc/systemd/system/kyt.service << END
+[[ -x /usr/local/sbin/ssh-sessions ]] || { echo "Update menu autoscript terlebih dahulu."; exit 1; }
+REPO="${AUTOSCRIPT_REPO:-$(cat /etc/autoscript-optional/repo 2>/dev/null || true)}"
+REPO="${REPO:-https://raw.githubusercontent.com/Dekdoo12/autoscript/main}"; REPO=${REPO%/}
+SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+fetch() {
+    if [[ -f "$SOURCE/Bot/$1" ]]; then cp -- "$SOURCE/Bot/$1" "$WORK/$1"
+    else wget -q --timeout=30 -O "$WORK/$1" "$REPO/Bot/$1"; fi
+}
+apt-get update
+apt-get install -y python3 python3-venv python3-pip unzip ca-certificates
+fetch bot.zip
+fetch kyt.zip
+unzip -q "$WORK/bot.zip" -d "$WORK"
+unzip -q "$WORK/kyt.zip" -d "$WORK"
+[[ -d "$WORK/bot" && -f "$WORK/kyt/requirements.txt" ]]
+ENV_PATH=/usr/bin/kyt_env/bin/python3
+python3 -m venv /usr/bin/kyt_env
+"$ENV_PATH" -m pip install -r "$WORK/kyt/requirements.txt"
+# Dependencies must install before any existing shared command is replaced.
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+echo "                 ADD BOT PANEL"
+echo "Create Bot and Token : @BotFather"
+echo "Info ID Telegram     : @MissRose_bot (/info)"
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+read -r -p "Input your Bot Token: " bottoken
+read -r -p "Input Your ID Telegram: " admin
+[[ "$bottoken" =~ ^[0-9]+:[a-zA-Z0-9_-]+$ && "$admin" =~ ^-?[0-9]+$ ]] || { echo "Token atau ID tidak valid."; exit 1; }
+domain=$(cat /etc/xray/domain)
+NS=$(cat /etc/xray/dns 2>/dev/null || true)
+PUB=$(cat /etc/slowdns/server.pub 2>/dev/null || true)
+install -d -m 700 /etc/bot
+install -d -m 755 /usr/bin/kyt
+cp -a "$WORK/kyt/." /usr/bin/kyt/
+for file in "$WORK/bot/"*; do
+    [[ -f "$file" ]] && install -m 755 "$file" /usr/bin/
+done
+umask 077
+printf 'BOT_TOKEN="%s"\nADMIN="%s"\nDOMAIN="%s"\nPUB="%s"\nHOST="%s"\n' "$bottoken" "$admin" "$domain" "$PUB" "$NS" > /usr/bin/kyt/var.txt
+printf '#bot# %s %s\n' "$bottoken" "$admin" > /etc/bot/.bot.db
+chmod 600 /usr/bin/kyt/var.txt /etc/bot/.bot.db
+cat >/etc/systemd/system/kyt.service <<EOF
 [Unit]
 Description=Simple kyt - @kyt
 After=network.target
@@ -104,25 +55,18 @@ After=network.target
 [Service]
 WorkingDirectory=/usr/bin
 ExecStart=$ENV_PATH -m kyt
-Restart=always
+Restart=on-failure
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
-END
-
+EOF
+chmod 644 /etc/systemd/system/kyt.service
 systemctl daemon-reload
-systemctl start kyt
-systemctl enable kyt
-systemctl restart kyt
-cd /root
-rm -rf kyt.sh
-clear
-echo "Done"
-echo "Your Data Bot"
-echo -e "==============================="
-echo "Token Bot     : $bottoken"
-echo "Admin         : $admin"
-echo "Domain        : $domain"
-echo -e "==============================="
-echo "Setting done"
-echo " Installations complete, type /menu on your bot"
+systemctl enable --now kyt.service
+sleep 3
+if ! systemctl is-active --quiet kyt.service; then
+    echo "Bot gagal start. Periksa journalctl -u kyt.service -n 50."
+    exit 1
+fi
+echo "Bot terpasang. Ketik /menu pada bot Anda."

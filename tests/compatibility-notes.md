@@ -1,0 +1,13 @@
+# Catatan kompatibilitas autoscript Kizaru
+Target x86_64: Ubuntu 20.04 (acuan perilaku), Ubuntu 22.04, Debian 12, Ubuntu 24.04.
+Target ini belum merupakan sertifikasi atau pengujian pemasangan VPS langsung.
+
+## Perubahan
+- Satu pembaca sesi SSH untuk OpenSSH/Dropbear, menu, multilogi​n, limit, autokill dan perintah bot. Menerima log journalctl, auth.log (termasuk rotasi) dan secure, waktu ISO atau syslog lama, autentikasi password/public key, IPv4/IPv6; mencocokkan PID hidup dan waktu proses. Log yang sudah hilang tidak bisa direkonstruksi. OpenVPN membaca status v1/v2/v3 dan hanya status unit yang aktif.
+- Limit hanya akun VPN non-login-shell yang mempunyai file limit eksplisit; tidak otomatis menambahkan file limit untuk semua pengguna sistem. Akun yang melampaui limit dapat mengalami penguncian password sampai dibuka manual oleh admin (tidak ada durasi 2 jam otomatis). Autokill memutus sesi berlebih saja, bukan me-restart semua SSH. OpenVPN tidak diputus oleh autokill SSH.
+- Deteksi service melalui systemctl is-active; vnStat memakai paket distro dan antarmuka default, ringkasan dari JSON.
+- Instalasi inti memeriksa root/arsitektur lebih awal dan kegagalan paket/layanan utama; tidak melakukan apt upgrade penuh, paket tambahan yang tidak tersedia dilewati dengan pesan. SSH config divalidasi sebelum diterapkan, dengan pemulihan jika restart gagal; socket SSH dipindah ke service hanya saat install baru agar port custom tersedia. Jalur update menu tidak mengubah konfigurasi SSH.
+- Bot baru memakai venv di semua OS; tidak menghapus file dpkg, session, atau mengubah izin semua /usr/bin. Update Bot memutakhirkan perintah shell tanpa mengganti runtime Python yang terlindungi/terenkripsi. Dependensi bot lama dan binary eksternal masih perlu diuji terhadap versi Python dan OS asli.
+- Fitur opsional tetap tidak dipasang oleh instalasi inti atau update. README.md dipertahankan identik.
+- Jalankan `python3 tests/test_ssh_compat.py`, `python3 tests/test_optional.py`, `bash tests/test_lifecycle.sh` untuk uji offline (mock lifecycle; tidak memodifikasi service nyata).
+- Checklist sebelum produksi: gunakan VPS x86_64 baru tiap OS; pastikan instalasi inti berhasil; login SSH via password dan public key, Dropbear dan SSH WS; bandingkan cek login dengan sesi nyata; uji batas dan autokill akun tes; periksa service, penggunaan bandwidth, expiry, kuota, TLS, bot; untuk tujuh fitur opsional pasang satu per satu, uji status, disable, enable, uninstall serta data akun. Snapshot sebelum upgrade atau menguji konfigurasi SSH. Jangan jalankan installer fresh pada VPS produksi berisi akun.
