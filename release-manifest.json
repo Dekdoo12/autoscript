@@ -79,7 +79,7 @@
     "tests/test_lifecycle.sh": "d4593c7c67d923b1e536b1ba40e81e62c8f09c2637197100d6323749ca10aad7",
     "tests/test_optional.py": "4482de8718f0769a8f35e14bc02ca5de6a9fe660e4030df126b148eab32b34d1",
     "update.sh": "d2fe3ed03cec2066423805376e6eea585f0741927ae0b219c45f3caac7877418",
-    "v5.sh": "aa458e529c9c2cce14b39d47bf4a8d011f5ba17c46d5d23947e3ee609b4fc83b"
+    "v5.sh": "fa68c91abceb4169848878496c576d73a57ff07d5421741374f2d869d6db5f52"
   },
   "schema": 1
 }

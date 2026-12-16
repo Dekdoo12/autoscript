@@ -8,6 +8,9 @@ set +x
 REPORT_READY=0
 REPORT_DONE=0
 REPORT_REACHED_END=0
+REPORT_CRITICAL_FAILED=0
+REPORT_FINAL_RC=0
+REPORT_FAILED_EVENTS=()
 REPORT_STAGE=Bootstrap
 REPORT_PRIVATE=0
 REPORT_STREAM_PID=
@@ -65,6 +68,7 @@ report_event() {
     local level=$1 label=$2 rc=$3 reason=$4
     if [[ $level == FAILED || $level == FATAL || $level == HEALTH ]]; then
         REPORT_FAILURES=$((REPORT_FAILURES+1))
+        REPORT_FAILED_EVENTS+=("$REPORT_STAGE / $label (exit $rc): $reason")
     fi
     # All fields are fixed labels or package names; never expanded arbitrary shell input.
     if (( REPORT_READY )); then
@@ -83,12 +87,14 @@ report_reason() {
     elif grep -Eqi 'no space left|not enough free space' "$f"; then echo 'Insufficient disk space';
     elif grep -Eqi 'not signed|no_pubkey|signature|certificate verification|certificate has expired' "$f"; then echo 'Repository signature or certificate error';
     elif grep -Eqi 'dpkg was interrupted|dpkg: error|sub-process.*dpkg' "$f"; then echo 'DPKG transaction failed';
+    elif grep -Eqi 'command not found|unzip([^[:alnum:]]+.*)?(not found|not installed|is required)|missing (required )?(dependency|dependencies)|required command.*not found' "$f"; then echo 'Required command or dependency missing';
     elif grep -Eqi 'permission denied|operation not permitted' "$f"; then echo 'Permission denied';
     else echo 'See sanitized install.log for command output'; fi
 }
 report_retry() {
     local fallback=0 attempt rc label tmp reason
     local -a pipe_rc
+    REPORT_PACKAGE_REASON=
     if [[ $1 == --fallback ]]; then fallback=1; shift; fi
     label="$*" # Only used with literal package-manager arguments in this installer.
     for attempt in 1 2 3; do
@@ -107,6 +113,7 @@ report_retry() {
             if (( REPORT_READY )); then REPORT_WRITE_FAILED=1; fi
             "$@"; rc=$?; reason='Package command failed; diagnostic log unavailable'
         fi
+        REPORT_PACKAGE_REASON=$reason
         if (( rc == 0 )); then
             if [[ $reason == "Network or repository download failure" || $reason == "DNS resolution failed" ]]; then
                 if [[ $label == "apt-get update" ]]; then report_event WARN "$label" 0 "APT reported repository download warnings; check install.log"; fi
@@ -123,6 +130,33 @@ report_retry() {
     else report_event FAILED "$label" "$rc" "$reason; all 3 attempts failed; continuing"; fi
     return "$rc"
 }
+# APT aborts a whole install transaction if even one named package is unavailable.
+# Keep the fast batch path, and isolate package/dependency failures only.
+# Do not amplify network/lock/storage/signature failures into dozens of retries.
+report_install_group() {
+    local rc reason middle left=0 right=0
+    (( $# )) || return 0
+    if (( $# == 1 )); then
+        report_retry apt-get -y install "$1"
+        return $?
+    fi
+    if report_retry --fallback apt-get -y install "$@"; then return 0; else rc=$?; fi
+    reason=$REPORT_PACKAGE_REASON
+    case "$reason" in
+        'Package unavailable in repository'|'Dependency conflict'|'Package command failed; diagnostic log unavailable')
+            middle=$(( $# / 2 ))
+            report_event WARN 'APT batch fallback' 0 "Isolating failed group ($# packages)"
+            report_install_group "${@:1:middle}" || left=$?
+            report_install_group "${@:middle+1}" || right=$?
+            if (( left || right )); then return 1; fi
+            return 0
+            ;;
+        *)
+            report_event FAILED 'APT batch install' "$rc" "$reason; continuing without splitting"
+            return "$rc"
+            ;;
+    esac
+}
 report_stage() {
     REPORT_STAGE=$1
     printf '\n[STAGE] %s\n' "$REPORT_STAGE"
@@ -137,11 +171,34 @@ report_private() {
 report_guard() {
     report_event FAILED "$1" "$2" 'Guarded operation failed; see stage output (sensitive output may be omitted)'
 }
-report_fatal() {
+# Critical installation stages still attempt their own safe operations. A
+# failure is recorded as incomplete, but does not abort unrelated later stages.
+report_continue_stage() {
     local label=$1 rc; shift
     if "$@"; then return 0; else rc=$?; fi
-    report_event FATAL "$label" "$rc" 'Original fatal guard stopped installation'
-    exit 1
+    REPORT_CRITICAL_FAILED=1
+    report_event FAILED "$label" "$rc" 'Stage incomplete; continuing remaining installation. See the preceding stage events and sanitized log.'
+    return 0
+}
+# Capture only sanitized output for the public upstream Xray install command.
+# Do not print/record the downloaded script or expanded arguments as a label.
+report_xray_upstream() {
+    local label='Xray upstream installer' tmp rc reason
+    local -a pipe_rc
+    tmp=
+    if (( REPORT_READY )); then tmp=$(mktemp "$REPORT_DIR/.xray-output-XXXXXXXX") || tmp=; fi
+    if [[ -n "$tmp" ]]; then
+        "$@" 2>&1 | (set -o pipefail; tee -a -p /dev/fd/3 | report_sanitize > "$tmp") 3>&1
+        pipe_rc=("${PIPESTATUS[@]}"); rc=${pipe_rc[0]}
+        reason=$(report_reason "$tmp")
+        if (( pipe_rc[1] )); then REPORT_WRITE_FAILED=1; report_event WARN "$label output capture" "${pipe_rc[1]}" 'Diagnostic capture failed'; fi
+        rm -f -- "$tmp"
+    else
+        report_private "$@"; rc=$?
+        reason='Stage output capture unavailable; check terminal output'
+    fi
+    if (( rc )); then report_event FAILED "$label" "$rc" "$reason"; fi
+    return "$rc"
 }
 report_err_trap() {
     local rc=$1 line=$2 kind=$3
@@ -191,6 +248,12 @@ report_health() {
 report_render() {
     printf '\n========== INSTALLATION REPORT ==========\n%s\nExit status before reboot: %s\nFailed events: %s | Retry/fallback/recovered/warning events: %s\n' "$1" "$2" "$3" "$4"
     printf '\nService status:\n%s\n' "$REPORT_HEALTH_TEXT"
+    printf '\nFailed operations (stage / operation / exit / cause):\n'
+    if (( REPORT_READY )); then
+        awk -F '\t' '$2=="FAILED"||$2=="FATAL"||$2=="HEALTH"{print $3 " / " $4 " (exit " $5 "): " $6; n++} END{if(!n) print "None recorded"}' "$REPORT_ERRORS"
+    elif (( ${#REPORT_FAILED_EVENTS[@]} )); then
+        printf '%s\n' "${REPORT_FAILED_EVENTS[@]}"
+    else printf 'No failure details captured.\n'; fi
     if (( REPORT_READY )); then
         printf '\nRecorded events (time / severity / stage / command / exit / reason):\n'
         cat "$REPORT_ERRORS"
@@ -222,17 +285,19 @@ report_finish() {
         count=$REPORT_FAILURES; warnings=0
     fi
     report_health
-    if (( rc != 0 || ! REPORT_REACHED_END || REPORT_HEALTH_BAD || ! REPORT_READY || REPORT_WRITE_FAILED )); then status='INSTALL INCOMPLETE';
+    if (( rc != 0 || ! REPORT_REACHED_END || REPORT_CRITICAL_FAILED || REPORT_HEALTH_BAD || ! REPORT_READY || REPORT_WRITE_FAILED )); then status='INSTALL INCOMPLETE'; (( rc != 0 )) || rc=1;
     elif (( count || REPORT_HEALTH_WARN )); then status='COMPLETED WITH ERRORS';
     elif (( warnings )); then status='COMPLETED WITH WARNINGS';
     else status='INSTALL SUCCESS (service checks passed)'; fi
     if (( REPORT_READY )); then
         if ! report_render "$status" "$rc" "$count" "$warnings" > "$REPORT_SUMMARY" || ! cat "$REPORT_SUMMARY" >> "$REPORT_FULL"; then
             status='INSTALL INCOMPLETE (report write failed)'
+            (( rc != 0 )) || rc=1
             echo '[REPORT] Could not save complete final report' >&2
             report_render "$status" "$rc" "$count" "$warnings" > "$REPORT_SUMMARY" || :
         fi
     fi
+    REPORT_FINAL_RC=$rc
     report_render "$status" "$rc" "$count" "$warnings"
     return 0
 }
@@ -261,7 +326,7 @@ package_bootstrap() {
     report_retry dpkg --configure -a || :
     report_retry apt-get -f install -y || :
     report_retry apt-get update || :
-    report_retry apt-get install -y ca-certificates wget curl jq at screen ruby || :
+    report_install_group ca-certificates wget curl jq at screen ruby || :
     report_retry update-ca-certificates || :
     # An unavailable cosmetic package must not prevent installing the other.
     if ! report_retry --fallback apt-get install -y wondershaper lolcat; then
@@ -562,7 +627,7 @@ print_install "Menginstall Packet Yang Dibutuhkan"
 # combined request fails, preserving package-level troubleshooting/recovery.
 if ! report_retry --fallback apt-get install -y at zip p7zip-full speedtest-cli pwgen openssl socat cron bash-completion figlet; then
     report_retry apt-get install -y at || :
-    report_retry apt-get install -y zip p7zip-full speedtest-cli pwgen openssl socat cron bash-completion || :
+    report_install_group zip p7zip-full speedtest-cli pwgen openssl socat cron bash-completion || :
     report_retry apt-get install -y figlet || :
 fi
 report_retry apt-get upgrade -y || :
@@ -570,13 +635,13 @@ report_retry apt-get install -y ntpdate || :
 ntpdate pool.ntp.org
 apt-get clean
 # autoremove intentionally skipped during installation to avoid removing required packages
-report_retry --fallback apt-get install -y debconf-utils util-linux bsdextrautils || report_retry apt-get install -y debconf-utils util-linux bsdmainutils || :
+report_retry --fallback apt-get install -y debconf-utils util-linux bsdextrautils || report_install_group debconf-utils util-linux bsdmainutils || :
 report_retry apt-get remove --purge exim4 -y || :
 report_retry apt-get remove --purge ufw firewalld apache2 -y || :
 report_retry apt-get install -y --no-install-recommends software-properties-common || :
 echo iptables-persistent iptables-persistent/autosave_v4 boolean true | debconf-set-selections
 echo iptables-persistent iptables-persistent/autosave_v6 boolean true | debconf-set-selections
-report_retry apt-get -y install \
+report_install_group \
   gawk iptables iptables-persistent netfilter-persistent figlet ruby libxml-parser-perl \
   squid nmap screen curl jq bzip2 gzip coreutils rsyslog iftop htop zip unzip net-tools \
   sed gnupg bc apt-transport-https build-essential dirmngr \
@@ -748,6 +813,15 @@ echo "& plughin Account" >>/etc/ssh/.ssh.db
 function install_xray() {
 clear
 print_install "Core Xray 1.8.24 Latest Version"
+# Recover indispensable downloader/extractor if an earlier APT group failed.
+# Never skip the original Xray fatal guard or install a different Xray version.
+if ! command -v curl >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
+    report_install_group curl unzip ca-certificates || :
+fi
+if ! command -v curl >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
+    report_guard "Xray required curl/unzip missing" 1
+    return 1
+fi
 domainSock_dir="/run/xray";! [ -d $domainSock_dir ] && mkdir  $domainSock_dir
 chown www-data.www-data $domainSock_dir
 latest_version="$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases | grep tag_name | sed -E 's/.*"v(.*)".*/\1/' | head -n 1)"
@@ -756,7 +830,7 @@ xray_download=$(mktemp) || { report_guard "Stage Xray upstream installer" 1; ret
 if external_asset xray-install https://github.com/XTLS/Xray-install/raw/main/install-release.sh "$xray_download"; then
     xray_installer=$(cat -- "$xray_download")
     rm -f -- "$xray_download"
-    report_private bash -c "$xray_installer" @ install -u www-data --version 1.8.24 || { report_guard "Xray upstream installer" "$?"; return 1; }
+    report_xray_upstream bash -c "$xray_installer" @ install -u www-data --version 1.8.24 || return 1
 else
     rm -f -- "$xray_download"
     report_guard "Download or verify Xray upstream installer" 1
@@ -1197,13 +1271,13 @@ if declare -F password_default >/dev/null 2>&1; then
   report_private password_default
 fi
 report_stage "SSL"
-report_fatal "SSL" report_private pasang_ssl
+report_continue_stage "SSL" report_private pasang_ssl
 report_stage "Xray and proxy configuration"
-report_fatal "Xray / proxy configuration" install_xray
+report_continue_stage "Xray / proxy configuration" install_xray
 report_stage "SSH authentication setup"
 report_private ssh
 report_stage "Core Limit"
-report_fatal "Core Limit" core_limit
+report_continue_stage "Core Limit" core_limit
 report_stage "SSHD"
 ins_SSHD
 report_stage "Dropbear"
@@ -1221,7 +1295,7 @@ ins_epro
 report_stage "Restart services"
 ins_restart
 report_stage "Menu"
-report_fatal "Menu optional" report_private menu
+report_continue_stage "Menu optional" report_private menu
 report_stage "Profile and Smart Log Management"
 profile
 report_stage "Enable services"
@@ -1279,6 +1353,12 @@ fi
 clear
 REPORT_REACHED_END=1
 report_finish 0
+if (( REPORT_FINAL_RC != 0 )); then
+    echo "Installation finished with incomplete critical operations. Check the report above; automatic reboot skipped." >&2
+    # Screen otherwise closes as soon as the installer exits, hiding the report.
+    if [[ -t 0 ]]; then read -rp "Press [ Enter ] to exit (no reboot): " || :; fi
+    exit "$REPORT_FINAL_RC"
+fi
 read -p "Press [ Enter ]  TO REBOOT"
 clear
 reboot || {
