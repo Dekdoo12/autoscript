@@ -6,19 +6,32 @@ repo=${repo:-https://raw.githubusercontent.com/Dekdoo12/autoscript/main}; repo=$
 local_source=${AUTOSCRIPT_SOURCE:-$(cat /etc/autoscript-optional/source 2>/dev/null)}
 mode=${AUTOSCRIPT_LIMIT_MODE:-install}
 [[ $mode == install || $mode == update ]] || exit 1
-get() { local tmp rc; tmp=$(mktemp) || return; if [[ -n $local_source && -f $local_source/Fls/$1 ]]; then cp "$local_source/Fls/$1" "$tmp"; else wget --timeout=15 --tries=2 -q -O "$tmp" "$repo/Fls/$1"; fi && [[ -s $tmp ]] && sed -i 's/\r//' "$tmp" && install -m "$3" "$tmp" "$2"; rc=$?; rm -f "$tmp"; return "$rc"; }
+get() {
+    local tmp rc=0 expected actual manifest=${AUTOSCRIPT_RELEASE_MANIFEST:-}
+    tmp=$(mktemp) || return 1
+    if [[ -n $local_source && -f $local_source/Fls/$1 ]]; then cp "$local_source/Fls/$1" "$tmp" || rc=$?;
+    else wget --timeout=15 --tries=2 -q -O "$tmp" "$repo/Fls/$1" || rc=$?; fi
+    [[ -n "$manifest" || -z "$local_source" || ! -f "$local_source/release-manifest.json" ]] || manifest="$local_source/release-manifest.json"
+    if (( rc == 0 )) && [[ -n "$manifest" ]]; then
+        expected=$(jq -er --arg p "Fls/$1" '.files[$p]|select(type=="string")' "$manifest") || rc=1
+        actual=$(sha256sum "$tmp"); actual=${actual%% *}
+        [[ "$expected" =~ ^[0-9a-f]{64}$ && "$expected" == "$actual" ]] || { echo "Core Limit: hash asset mismatch: $1" >&2; rc=1; }
+    fi
+    if (( rc == 0 )) && [[ -s $tmp ]] && sed -i 's/\r//' "$tmp" && install -m "$3" "$tmp" "$2"; then rc=0; else rc=1; fi
+    rm -f "$tmp"; return "$rc"
+}
 stock_unit() {
     local digest
     [[ -f $2 && ! -L $2 ]] || return 1
     digest=$(sha256sum "$2") || return 1; digest=${digest%% *}
     case $1 in
-        limitvmess) [[ $digest == ce934e4c6e0d224495835172bb6179f7d3f108f0e801598b03550c13a8ecc716 || $digest == f5a5c1fa00b7ae6c13c85eeace14e18c79e2655932a1059a2d98e1c65c498d4b ]];;
-        limitvless) [[ $digest == af5b081ca20322967bcfc304bda0e7deeac82e37f83966435da19d83399e212f || $digest == 3e25df5c06a96b052d7d62a276da8cf2282a7424e59d8da92150c3b5980f9b55 ]];;
-        limittrojan) [[ $digest == 8868626c0bc6862f6c076930ecf67bf0b5b1e6c26236459bd6061dcd0098b691 || $digest == f44f1684058a03e9d830d638f0966c75d7046f401cf00767a3bdcb5bdc9bf8c5 ]];;
-        limitshadowsocks) [[ $digest == 30a80a3bd2e0478434ed05b58c0b0e1ede06749ffce2f2500cf78f7b41d12019 || $digest == ca034f0fed5db2dec001c0b5f157369ba6205274de36ccfff1a82bbe3d636710 ]];;
-        vmip) [[ $digest == bfb170ac0a189ad52ce809b0e77f9fe0ac00cee57376b36fe8adc1a038cd5b6a || $digest == c4ade2467e709200bb63aafc53dfbd8ef796f0dea5fe52dfaf7295fb07e75643 ]];;
-        vlip) [[ $digest == a2a93346628537d889f26ca26c57c3bb30b27668337133224b42b5e6537bbcbc || $digest == b10a8a70c66f3496de953eb09651a2e6ca07656fcf4fffd9c770e05b35a89284 ]];;
-        trip) [[ $digest == 39dbb8f276ab13e669be8350b2c271e4461fc8825d215fee9ccce7c11c9f5ed1 || $digest == 9be1c576eac5d415f8b3437d9e61d53f2581fbb7caf10330b20f9d4c87968209 ]];;
+        limitvmess) [[ $digest == ce934e4c6e0d224495835172bb6179f7d3f108f0e801598b03550c13a8ecc716 || $digest == f5a5c1fa00b7ae6c13c85eeace14e18c79e2655932a1059a2d98e1c65c498d4b || $digest == a2aa8bafe067ed04d93cce5d52555801d980f3adbae3ef8b9027107de1c22734 ]];;
+        limitvless) [[ $digest == af5b081ca20322967bcfc304bda0e7deeac82e37f83966435da19d83399e212f || $digest == 3e25df5c06a96b052d7d62a276da8cf2282a7424e59d8da92150c3b5980f9b55 || $digest == 90e3da1e31b54a2a13d46714088a09bd694ce0d4eec9232f0f3208bde2d9c6bc ]];;
+        limittrojan) [[ $digest == 8868626c0bc6862f6c076930ecf67bf0b5b1e6c26236459bd6061dcd0098b691 || $digest == f44f1684058a03e9d830d638f0966c75d7046f401cf00767a3bdcb5bdc9bf8c5 || $digest == 84da35996890e8590f23d74a77a6468517f2b255af53bde9465bc465de102a50 ]];;
+        limitshadowsocks) [[ $digest == 30a80a3bd2e0478434ed05b58c0b0e1ede06749ffce2f2500cf78f7b41d12019 || $digest == ca034f0fed5db2dec001c0b5f157369ba6205274de36ccfff1a82bbe3d636710 || $digest == 421c996336cc48128fe71d051fe679501da4fc5b2fa6e3927a1e8e8c5cf7f6cd ]];;
+        vmip) [[ $digest == bfb170ac0a189ad52ce809b0e77f9fe0ac00cee57376b36fe8adc1a038cd5b6a || $digest == c4ade2467e709200bb63aafc53dfbd8ef796f0dea5fe52dfaf7295fb07e75643 || $digest == 671dcad9608dfaa6a0cd3d1cf0b04435268b71a81f57a68e5d01bfc5a2483df5 ]];;
+        vlip) [[ $digest == a2a93346628537d889f26ca26c57c3bb30b27668337133224b42b5e6537bbcbc || $digest == b10a8a70c66f3496de953eb09651a2e6ca07656fcf4fffd9c770e05b35a89284 || $digest == d784d63bec2b375f7405f6e68e158a47851873ad370727c888048c03d17ad459 ]];;
+        trip) [[ $digest == 39dbb8f276ab13e669be8350b2c271e4461fc8825d215fee9ccce7c11c9f5ed1 || $digest == 9be1c576eac5d415f8b3437d9e61d53f2581fbb7caf10330b20f9d4c87968209 || $digest == bd2211f63829627e4a68462b249fa5739b15dda12f9ca218749f7d3a030d58a1 ]];;
         *) return 1;;
     esac
 }

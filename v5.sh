@@ -295,7 +295,28 @@ TIME=$(date '+%d %b %Y')
 ipsaya=$(wget -qO- ipinfo.io/ip)
 echo "$ipsaya" > /etc/bin/.ipvps
 TIMES="10"
-report_private eval $(wget -qO- "https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Fls/botkey")
+# Parse bot configuration as data, never as shell code.
+load_install_bot_config() {
+    local raw line name value
+    local local_config=/etc/autoscript-optional/install-bot.conf
+    KEY= CHATID=
+    if [[ -f "$local_config" && ! -L "$local_config" && -O "$local_config" && $(stat -c %a "$local_config") == 600 ]]; then
+        raw=$(cat -- "$local_config") || return 1
+    else
+        raw=$(wget -qO- "https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Fls/botkey") || return 1
+    fi
+    while IFS= read -r line; do
+        line=${line%$'\r'}; line=${line#export }
+        name=${line%%=*}; value=${line#*=}
+        value=${value#\"}; value=${value%\"}; value=${value#\'}; value=${value%\'}
+        case "$name" in
+            KEY) [[ $value =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] && KEY=$value ;;
+            CHATID) [[ $value =~ ^-?[0-9]+$ ]] && CHATID=$value ;;
+        esac
+    done <<< "$raw"
+    [[ -n $KEY && -n $CHATID ]]
+}
+report_private load_install_bot_config || :
 URL="https://api.telegram.org/bot$KEY/sendMessage"
 clear
 export IP=$( curl -sS icanhazip.com )
@@ -382,8 +403,67 @@ echo -e "\e[32mloading...\e[0m"
 clear
 REPO="${AUTOSCRIPT_REPO:-https://raw.githubusercontent.com/Dekdoo12/autoscript/main}/"
 REPO="${REPO%/}/"
+REPO_BRANCH="$REPO"
+# Pin GitHub raw assets for the lifetime of this fresh installation when possible.
+# Continue-on-error preserved; a pin failure is explicitly recorded as a warning.
+if [[ "$REPO" =~ ^https://raw\.githubusercontent\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_./-]+)/$ ]]; then
+    repo_owner=${BASH_REMATCH[1]}; repo_name=${BASH_REMATCH[2]}; repo_ref=${BASH_REMATCH[3]}
+    if [[ ! "$repo_ref" =~ ^[0-9a-f]{40}$ ]]; then
+        ref_encoded=$(jq -nr --arg ref "$repo_ref" '$ref|@uri')
+        pinned=$(curl -fsS --proto '=https' --connect-timeout 10 --max-time 30 "https://api.github.com/repos/$repo_owner/$repo_name/commits/$ref_encoded" | jq -er '.sha|select(test("^[0-9a-f]{40}$"))') || pinned=
+        if [[ "$pinned" =~ ^[0-9a-f]{40}$ ]]; then
+            REPO="https://raw.githubusercontent.com/$repo_owner/$repo_name/$pinned/"
+            echo "[REPORT] Repository commit: $pinned"
+        else
+            report_event WARN "GitHub commit pin" 0 "Commit lookup failed; original branch download fallback"
+        fi
+    fi
+fi
 V5_SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-repo_get() { if [[ -f "$V5_SOURCE/$1" ]]; then cp -- "$V5_SOURCE/$1" "$2"; else wget -q -O "$2" "${REPO}$1"; fi; }
+# Check repository assets against the release manifest if available. A local
+# trusted pin (optional) is independent of the remote manifest.
+RELEASE_MANIFEST_FILE=
+RELEASE_MANIFEST_BAD=0
+if [[ -f "$V5_SOURCE/release-manifest.json" && ! -L "$V5_SOURCE/release-manifest.json" ]]; then
+    RELEASE_MANIFEST_FILE="$V5_SOURCE/release-manifest.json"
+else
+    manifest_tmp=$(mktemp) || manifest_tmp=
+    if [[ -n "$manifest_tmp" ]] && wget --https-only --timeout=15 --tries=2 -q -O "$manifest_tmp" "${REPO}release-manifest.json" && [[ -s "$manifest_tmp" ]]; then
+        RELEASE_MANIFEST_FILE="$manifest_tmp"
+    else
+        [[ -z "$manifest_tmp" ]] || rm -f -- "$manifest_tmp"
+        report_event WARN "Release manifest" 0 "Manifest unavailable; legacy repo compatibility mode"
+    fi
+fi
+if [[ -n "$RELEASE_MANIFEST_FILE" ]] && ! jq -e '.schema==1 and (.files|type=="object")' "$RELEASE_MANIFEST_FILE" >/dev/null; then RELEASE_MANIFEST_BAD=1; fi
+if [[ ( -e /etc/autoscript-optional/require-release-manifest || -L /etc/autoscript-optional/require-release-manifest ) && -z "$RELEASE_MANIFEST_FILE" ]]; then RELEASE_MANIFEST_BAD=1; fi
+manifest_pin=/etc/autoscript-optional/release-manifest.sha256
+if [[ -e "$manifest_pin" || -L "$manifest_pin" ]]; then
+    if [[ ! -f "$manifest_pin" || -L "$manifest_pin" || ! -O "$manifest_pin" || $(stat -c %a "$manifest_pin") != 600 || -z "$RELEASE_MANIFEST_FILE" ]]; then
+        RELEASE_MANIFEST_BAD=1
+    else
+        pin=$(cat -- "$manifest_pin"); actual=$(sha256sum "$RELEASE_MANIFEST_FILE"); actual=${actual%% *}
+        [[ "$pin" =~ ^[0-9a-f]{64}$ && "$actual" == "$pin" ]] || RELEASE_MANIFEST_BAD=1
+    fi
+fi
+if (( RELEASE_MANIFEST_BAD )); then
+    report_event FATAL "Release manifest" 1 "Manifest invalid or trusted hash mismatch; unsafe assets not installed"
+    exit 1
+fi
+repo_get() {
+    local rel=$1 dest=$2 tmp expected actual rc=0
+    tmp=$(mktemp) || return 1
+    if [[ -f "$V5_SOURCE/$rel" ]]; then cp -- "$V5_SOURCE/$rel" "$tmp" || rc=$?;
+    else wget --https-only --timeout=30 --tries=2 -q -O "$tmp" "${REPO}$rel" || rc=$?; fi
+    if (( rc == 0 )) && [[ -n "$RELEASE_MANIFEST_FILE" ]]; then
+        expected=$(jq -er --arg path "$rel" '.files[$path]|select(type=="string")' "$RELEASE_MANIFEST_FILE") || rc=1
+        actual=$(sha256sum "$tmp"); actual=${actual%% *}
+        [[ "$expected" =~ ^[0-9a-f]{64}$ && "$actual" == "$expected" ]] || { echo "Integrity check failed: $rel" >&2; rc=1; }
+    fi
+    if (( rc == 0 )) && [[ -s "$tmp" ]]; then cp -- "$tmp" "$dest" || rc=$?; else rc=1; fi
+    rm -f -- "$tmp"
+    return "$rc"
+}
 V5_LOCAL_MENU="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/Cdy/menu.zip"
 start=$(date +%s)
 secs_to_human() {
@@ -539,7 +619,7 @@ echo $host1 > /root/domain
 echo ".::. KIZARUVPN .::." > /etc/xray/username
 echo ""
 elif [[ $host == "2" ]]; then
-wget ${REPO}Fls/cf.sh && chmod +x cf.sh && ./cf.sh || report_guard "Random domain provisioning" "$?"
+repo_get Fls/cf.sh cf.sh && chmod +x cf.sh && ./cf.sh || report_guard "Random domain provisioning" "$?"
 rm -f /root/cf.sh
 clear
 else
@@ -549,6 +629,7 @@ fi
 }
 clear
 restart_system() {
+[[ ${KEY:-} =~ ^[0-9]+:[A-Za-z0-9_-]+$ && ${CHATID:-} =~ ^-?[0-9]+$ ]] || return 0
 USRSC=$(wget -qO- https://raw.githubusercontent.com/kizaruvpn/izinsc/main/ip | grep $ipsaya | awk '{print $2}')
 EXPSC=$(wget -qO- https://raw.githubusercontent.com/kizaruvpn/izinsc/main/ip | grep $ipsaya | awk '{print $3}')
 TIMEZONE=$(printf '%(%H:%M:%S)T')
@@ -556,8 +637,6 @@ TEXT="
 <code>────────────────────</code>
 <b> 🟢 NOTIFICATIONS INSTALL 🟢</b>
 <code>────────────────────</code>
-<code>user   : </code><code>$Username</code>
-<code>PW     : </code><code>$Password</code>
 <code>ID     : </code><code>$USRSC</code>
 <code>Domain : </code><code>$domain</code>
 <code>Date   : </code><code>$TIME</code>
@@ -570,6 +649,38 @@ TEXT="
 curl -s --max-time $TIMES -d "chat_id=$CHATID&disable_web_page_preview=1&text=$TEXT&parse_mode=html" $URL >/dev/null
 }
 clear
+# Optional independent pins for upstream scripts, package and rule-data assets.
+# The administrator provisions trusted SHA256 values locally; never learn a pin
+# from the same download or silently fall back when an existing pin disagrees.
+external_asset() {
+    local name=$1 url=$2 dest=$3 pin expected actual tmp rc=0
+    case "$name" in acme-sh|xray-install|vnstat-2.6|gotop|geosite|geoip) ;; *) return 1;; esac
+    pin="/etc/autoscript-optional/dependency-pins/$name.sha256"
+    tmp=$(mktemp) || return 1
+    if ! curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 "$url" -o "$tmp" || [[ ! -s "$tmp" ]]; then
+        rm -f -- "$tmp"; return 1
+    fi
+    if [[ -e "$pin" || -L "$pin" ]]; then
+        if [[ ! -f "$pin" || -L "$pin" || ! -O "$pin" || $(stat -c %a "$pin") != 600 ]]; then rc=1
+        else
+            expected=$(cat -- "$pin"); actual=$(sha256sum "$tmp"); actual=${actual%% *}
+            [[ "$expected" =~ ^[0-9a-f]{64}$ && "$actual" == "$expected" ]] || rc=1
+        fi
+    elif [[ -e /etc/autoscript-optional/require-pinned-dependencies || -L /etc/autoscript-optional/require-pinned-dependencies ]]; then rc=1
+    else report_event WARN "External dependency $name" 0 "Independent SHA256 pin not configured"; fi
+    if (( rc == 0 )); then
+        local stage mode=644 parent
+        parent=$(dirname -- "$dest")
+        if [[ -L "$dest" || ( -e "$dest" && ! -f "$dest" ) ]]; then rc=1
+        elif stage=$(mktemp "$parent/.autoscript-asset.XXXXXXXX"); then
+            if [[ -f "$dest" ]]; then mode=$(stat -c %a "$dest") || rc=1; fi
+            if (( rc == 0 )) && cat -- "$tmp" > "$stage" && chmod "$mode" "$stage" && mv -fT -- "$stage" "$dest"; then :
+            else rc=1; rm -f -- "$stage"; fi
+        else rc=1; fi
+    else report_event FAILED "External dependency $name" 1 "Missing required pin, unsafe pin or SHA256 mismatch"; fi
+    rm -f -- "$tmp"
+    return "$rc"
+}
 function pasang_ssl() {
 clear
 print_install "Memasang SSL Pada Domain"
@@ -578,7 +689,7 @@ domain=$(cat /etc/xray/domain) || { report_guard "Read domain configuration" "$?
 mkdir -p /root/.acme.sh || { report_guard "Create ACME directory" "$?"; return 1; }
 systemctl stop nginx haproxy || { report_guard "Stop Nginx / HAProxy for ACME" "$?"; return 1; }
 if [[ ! -x /root/.acme.sh/acme.sh ]]; then
-    curl -fsSL https://acme-install.netlify.app/acme.sh -o /root/.acme.sh/acme.sh || { report_guard "Download ACME script" "$?"; return 1; }
+    external_asset acme-sh https://acme-install.netlify.app/acme.sh /root/.acme.sh/acme.sh || { report_guard "Download ACME script" "$?"; return 1; }
     chmod +x /root/.acme.sh/acme.sh || { report_guard "Set file permissions" "$?"; return 1; }
     /root/.acme.sh/acme.sh --upgrade --auto-upgrade || { report_guard "ACME upgrade" "$?"; return 1; }
 fi
@@ -590,6 +701,14 @@ chmod 600 /etc/xray/xray.key || { report_guard "Set file permissions" "$?"; retu
 print_success "SSL Certificate"
 }
 function make_folder_xray() {
+# Do not erase existing subscriber databases on an accidental fresh-install rerun.
+local db
+for db in /etc/vmess/.vmess.db /etc/vless/.vless.db /etc/trojan/.trojan.db /etc/ssh/.ssh.db; do
+    if [[ -s "$db" ]] && grep -Eq '^(###|#&|#!|#ssh#)[[:space:]]+[^[:space:]]' "$db"; then
+        echo "Database pelanggan sudah ada. Gunakan Update Script, bukan installer baru." >&2
+        return 1
+    fi
+done
 rm -rf /etc/vmess/.vmess.db
 rm -rf /etc/vless/.vless.db
 rm -rf /etc/trojan/.trojan.db
@@ -632,15 +751,20 @@ print_install "Core Xray 1.8.24 Latest Version"
 domainSock_dir="/run/xray";! [ -d $domainSock_dir ] && mkdir  $domainSock_dir
 chown www-data.www-data $domainSock_dir
 latest_version="$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases | grep tag_name | sed -E 's/.*"v(.*)".*/\1/' | head -n 1)"
-local xray_installer
-if xray_installer=$(curl -fL https://github.com/XTLS/Xray-install/raw/main/install-release.sh); then
-    report_private bash -c "$xray_installer" @ install -u www-data --version 1.8.24 || report_guard "Xray upstream installer" "$?"
+local xray_installer xray_download
+xray_download=$(mktemp) || { report_guard "Stage Xray upstream installer" 1; return 1; }
+if external_asset xray-install https://github.com/XTLS/Xray-install/raw/main/install-release.sh "$xray_download"; then
+    xray_installer=$(cat -- "$xray_download")
+    rm -f -- "$xray_download"
+    report_private bash -c "$xray_installer" @ install -u www-data --version 1.8.24 || { report_guard "Xray upstream installer" "$?"; return 1; }
 else
-    report_guard "Download Xray upstream installer" "$?"
+    rm -f -- "$xray_download"
+    report_guard "Download or verify Xray upstream installer" 1
+    return 1
 fi
 repo_get Cfg/config.json /etc/xray/config.json || { report_guard "Download Cfg/config.json" "$?"; return 1; }
 if grep -Eq '"protocol"[[:space:]]*:[[:space:]]*"shadowsocks"' /etc/xray/config.json; then echo "Repo lama: konfigurasi optional belum tersedia" >&2; return 1; fi
-wget -O /etc/systemd/system/runn.service "${REPO}Fls/runn.service" >/dev/null 2>&1
+repo_get Fls/runn.service /etc/systemd/system/runn.service >/dev/null 2>&1
 domain=$(cat /etc/xray/domain)
 IPVS=$(cat /etc/xray/ipvps)
 print_success "Core Xray 1.8.24 Latest Version"
@@ -681,7 +805,7 @@ print_success "Konfigurasi Packet"
 function ssh(){
 clear
 print_install "Memasang Password SSH"
-wget -O /etc/pam.d/common-password "${REPO}Fls/password"
+repo_get Fls/password /etc/pam.d/common-password
 chmod +x /etc/pam.d/common-password
 DEBIAN_FRONTEND=noninteractive dpkg-reconfigure keyboard-configuration
 debconf-set-selections <<<"keyboard-configuration keyboard-configuration/altgr select The default for the keyboard layout"
@@ -732,12 +856,12 @@ print_success "Password SSH"
 }
 function core_limit(){
 local tmp; tmp=$(mktemp) || return 1
-repo_get Fls/limit.sh "$tmp" && grep -q 'Core quota only' "$tmp" && AUTOSCRIPT_REPO="$REPO" AUTOSCRIPT_SOURCE="$V5_SOURCE" bash "$tmp"; local rc=$?; rm -f "$tmp"; return "$rc"
+repo_get Fls/limit.sh "$tmp" && grep -q 'Core quota only' "$tmp" && AUTOSCRIPT_REPO="$REPO" AUTOSCRIPT_SOURCE="$V5_SOURCE" AUTOSCRIPT_RELEASE_MANIFEST="$RELEASE_MANIFEST_FILE" bash "$tmp"; local rc=$?; rm -f "$tmp"; return "$rc"
 }
 function ins_SSHD(){
 clear
 print_install "Memasang SSHD"
-wget -q -O /etc/ssh/sshd_config "${REPO}Fls/sshd" >/dev/null 2>&1
+repo_get Fls/sshd /etc/ssh/sshd_config >/dev/null 2>&1
 chmod 700 /etc/ssh/sshd_config
 /etc/init.d/ssh restart
 systemctl restart ssh
@@ -749,7 +873,7 @@ function ins_dropbear(){
 clear
 print_install "Menginstall Dropbear"
 report_retry apt-get install dropbear -y || : 
-wget -q -O /etc/default/dropbear "${REPO}Cfg/dropbear.conf"
+repo_get Cfg/dropbear.conf /etc/default/dropbear
 chmod +x /etc/default/dropbear
 echo "KizaruVpn Server" > /etc/handeling
 echo "Yellow" >> /etc/handeling
@@ -764,10 +888,13 @@ NET=$(ip route show default 2>/dev/null | awk '/default/ {print $5; exit}')
 report_retry apt -y install vnstat || :
 /etc/init.d/vnstat restart
 report_retry apt -y install libsqlite3-dev || :
-wget https://humdi.net/vnstat/vnstat-2.6.tar.gz
-tar zxvf vnstat-2.6.tar.gz
-cd vnstat-2.6
-./configure --prefix=/usr --sysconfdir=/etc && make && make install || report_guard "VnStat compile/install" "$?"
+# Keep the distribution package if the independently pinned source cannot be installed.
+if vnstat_work=$(mktemp -d); then
+    if external_asset vnstat-2.6 https://humdi.net/vnstat/vnstat-2.6.tar.gz "$vnstat_work/vnstat-2.6.tar.gz"; then
+        (cd "$vnstat_work" && tar xzf vnstat-2.6.tar.gz && cd vnstat-2.6 && ./configure --prefix=/usr --sysconfdir=/etc && make && make install) || report_guard "VnStat compile/install" "$?"
+    else report_guard "VnStat upstream source" "$?"; fi
+    rm -rf -- "$vnstat_work"
+else report_guard "VnStat staging" "$?"; fi
 cd
 vnstat -u -i $NET
 sed -i 's/Interface "'""eth0""'"/Interface "'""$NET""'"/g' /etc/vnstat.conf
@@ -775,8 +902,6 @@ chown vnstat:vnstat /var/lib/vnstat -R
 systemctl enable vnstat
 /etc/init.d/vnstat restart
 /etc/init.d/vnstat status
-rm -f /root/vnstat-2.6.tar.gz
-rm -rf /root/vnstat-2.6
 print_success "Vnstat"
 }
 function ins_backup(){
@@ -784,30 +909,42 @@ clear
 print_install "Memasang Backup Server"
 report_retry apt install rclone -y || :
 printf "q\n" | rclone config
-wget -O /root/.config/rclone/rclone.conf "${REPO}Cfg/rclone.conf"
-cd /bin
-git clone https://github.com/magnific0/wondershaper.git
-cd wondershaper
-make install
+if [[ -f /root/.config/rclone/rclone.conf && ! -L /root/.config/rclone/rclone.conf && -O /root/.config/rclone/rclone.conf ]]; then
+    chmod 600 /root/.config/rclone/rclone.conf || report_guard "Secure rclone config" "$?"
+    grep -q '^\[dr\]' /root/.config/rclone/rclone.conf || report_event WARN "rclone" 0 "Configure remote dr locally before using backup"
+else
+    report_event WARN "rclone" 0 "No local rclone remote dr; configure it locally before cloud backup"
+fi
+# Stage Wondershaper in a private directory; never clone/execute over /bin.
+if wonder_work=$(mktemp -d); then
+    wonder_pin=/etc/autoscript-optional/dependency-pins/wondershaper.commit
+    wonder_rc=0
+    if [[ -e "$wonder_pin" || -L "$wonder_pin" ]]; then
+        if [[ -f "$wonder_pin" && ! -L "$wonder_pin" && -O "$wonder_pin" && $(stat -c %a "$wonder_pin") == 600 ]]; then
+            wonder_commit=$(cat -- "$wonder_pin")
+            if [[ "$wonder_commit" =~ ^[0-9a-f]{40}$ ]]; then
+                git -C "$wonder_work" init -q && GIT_TERMINAL_PROMPT=0 timeout 120 git -C "$wonder_work" -c transfer.fsckObjects=true fetch --depth=1 https://github.com/magnific0/wondershaper.git "$wonder_commit" && [[ $(git -C "$wonder_work" rev-parse FETCH_HEAD) == "$wonder_commit" ]] && git -C "$wonder_work" -c core.hooksPath=/dev/null checkout --detach "$wonder_commit" || wonder_rc=1
+            else wonder_rc=1; fi
+        else wonder_rc=1; fi
+    elif [[ -e /etc/autoscript-optional/require-pinned-dependencies || -L /etc/autoscript-optional/require-pinned-dependencies ]]; then wonder_rc=1
+    else
+        report_event WARN "Wondershaper" 0 "Independent commit pin not configured"
+        GIT_TERMINAL_PROMPT=0 timeout 120 git clone --depth=1 https://github.com/magnific0/wondershaper.git "$wonder_work" || wonder_rc=1
+    fi
+    if (( wonder_rc == 0 )); then (cd "$wonder_work" && make install) || report_guard "Wondershaper upstream install" "$?"
+    else report_guard "Wondershaper upstream source or pin" 1; fi
+    rm -rf -- "$wonder_work"
+else report_guard "Wondershaper staging" "$?"; fi
 cd
-rm -rf wondershaper
 echo > /home/files
 report_retry apt install msmtp-mta ca-certificates bsd-mailx -y || :
-cat<<EOF>>/etc/msmtprc
-defaults
-tls on
-tls_starttls on
-tls_trust_file /etc/ssl/certs/ca-certificates.crt
-account default
-host smtp.gmail.com
-port 587
-auth on
-user oceantestdigital@gmail.com
-from oceantestdigital@gmail.com
-password jokerman77
-logfile ~/.msmtp.log
-EOF
-chown -R www-data:www-data /etc/msmtprc
+if [[ -f /etc/msmtprc && ! -L /etc/msmtprc ]]; then
+    report_event WARN "SMTP" 0 "Existing SMTP configuration preserved; verify owner and permissions"
+elif [[ -f /etc/autoscript-optional/msmtprc && ! -L /etc/autoscript-optional/msmtprc && -O /etc/autoscript-optional/msmtprc && $(stat -c %a /etc/autoscript-optional/msmtprc) == 600 ]]; then
+    install -m 600 /etc/autoscript-optional/msmtprc /etc/msmtprc || report_guard "Install local SMTP config" "$?"
+else
+    report_event WARN "SMTP" 0 "Configure local SMTP credentials before using email backup"
+fi
 repo_get Fls/ipserver /etc/ipserver && bash /etc/ipserver || { report_guard "Backup IP server helper" "$?"; return 1; }
 print_success "Backup Server"
 }
@@ -817,8 +954,12 @@ clear
 print_install "Memasang Swap 1 G"
 gotop_latest="$(curl -s https://api.github.com/repos/xxxserxxx/gotop/releases | grep tag_name | sed -E 's/.*"v(.*)".*/\1/' | head -n 1)"
 gotop_link="https://github.com/xxxserxxx/gotop/releases/download/v$gotop_latest/gotop_v"$gotop_latest"_linux_amd64.deb"
-curl -sL "$gotop_link" -o /tmp/gotop.deb
-report_retry dpkg -i /tmp/gotop.deb || :
+if gotop_work=$(mktemp -d); then
+    if external_asset gotop "$gotop_link" "$gotop_work/gotop.deb"; then
+        report_retry dpkg -i "$gotop_work/gotop.deb" || :
+    else report_guard "Gotop upstream package" "$?"; fi
+    rm -rf -- "$gotop_work"
+else report_guard "Gotop staging" "$?"; fi
 if ! swapon --show=NAME --noheadings 2>/dev/null | grep -qx '/swapfile'; then
   if [ ! -f /swapfile ]; then
     fallocate -l 1G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none
@@ -847,16 +988,16 @@ print_install "Menginstall Fail2ban"
 clear
 echo "Banner /etc/banner.txt" >>/etc/ssh/sshd_config
 sed -i 's@DROPBEAR_BANNER=""@DROPBEAR_BANNER="/etc/banner.txt"@g' /etc/default/dropbear
-wget -O /etc/banner.txt "${REPO}Bnr/issue.net"
-wget -q ${REPO}Fls/setrsyslog.sh && chmod +x setrsyslog.sh && ./setrsyslog.sh || report_guard "Configure rsyslog" "$?"
+repo_get Bnr/issue.net /etc/banner.txt
+repo_get Fls/setrsyslog.sh setrsyslog.sh && chmod +x setrsyslog.sh && ./setrsyslog.sh || report_guard "Configure rsyslog" "$?"
 print_success "Fail2ban"
 }
 function ins_epro(){
 clear
 print_install "Menginstall ePro WebSocket Proxy"
-wget -O /usr/bin/ws "${REPO}Fls/ws" >/dev/null 2>&1
+repo_get Fls/ws /usr/bin/ws >/dev/null 2>&1
 repo_get Cfg/tun.conf /usr/bin/tun.conf || return 1
-wget -O /etc/systemd/system/ws.service "${REPO}Fls/ws.service" >/dev/null 2>&1
+repo_get Fls/ws.service /etc/systemd/system/ws.service >/dev/null 2>&1
 chmod +x /etc/systemd/system/ws.service
 chmod +x /usr/bin/ws
 chmod 644 /usr/bin/tun.conf
@@ -865,21 +1006,21 @@ systemctl stop ws
 systemctl enable ws
 systemctl start ws
 systemctl restart ws
-wget -q -O /usr/local/share/xray/geosite.dat "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat" >/dev/null 2>&1
-wget -q -O /usr/local/share/xray/geoip.dat "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat" >/dev/null 2>&1
-wget -O /usr/sbin/ftvpn "${REPO}Fls/ftvpn" >/dev/null 2>&1
+external_asset geosite "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat" /usr/local/share/xray/geosite.dat || report_guard "Xray geosite data" "$?"
+external_asset geoip "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat" /usr/local/share/xray/geoip.dat || report_guard "Xray geoip data" "$?"
+repo_get Fls/ftvpn /usr/sbin/ftvpn >/dev/null 2>&1
 chmod +x /usr/sbin/ftvpn
-iptables -A FORWARD -m string --string "get_peers" --algo bm -j DROP
-iptables -A FORWARD -m string --string "announce_peer" --algo bm -j DROP
-iptables -A FORWARD -m string --string "find_node" --algo bm -j DROP
-iptables -A FORWARD -m string --algo bm --string "BitTorrent" -j DROP
-iptables -A FORWARD -m string --algo bm --string "BitTorrent protocol" -j DROP
-iptables -A FORWARD -m string --algo bm --string "peer_id=" -j DROP
-iptables -A FORWARD -m string --algo bm --string ".torrent" -j DROP
-iptables -A FORWARD -m string --algo bm --string "announce.php?passkey=" -j DROP
-iptables -A FORWARD -m string --algo bm --string "torrent" -j DROP
-iptables -A FORWARD -m string --algo bm --string "announce" -j DROP
-iptables -A FORWARD -m string --algo bm --string "info_hash" -j DROP
+iptables -w 5 -C FORWARD -m string --string "get_peers" --algo bm -j DROP 2>/dev/null || iptables -w 5 -A FORWARD -m string --string "get_peers" --algo bm -j DROP || report_guard "Install existing FORWARD policy rule" "$?"
+iptables -w 5 -C FORWARD -m string --string "announce_peer" --algo bm -j DROP 2>/dev/null || iptables -w 5 -A FORWARD -m string --string "announce_peer" --algo bm -j DROP || report_guard "Install existing FORWARD policy rule" "$?"
+iptables -w 5 -C FORWARD -m string --string "find_node" --algo bm -j DROP 2>/dev/null || iptables -w 5 -A FORWARD -m string --string "find_node" --algo bm -j DROP || report_guard "Install existing FORWARD policy rule" "$?"
+iptables -w 5 -C FORWARD -m string --algo bm --string "BitTorrent" -j DROP 2>/dev/null || iptables -w 5 -A FORWARD -m string --algo bm --string "BitTorrent" -j DROP || report_guard "Install existing FORWARD policy rule" "$?"
+iptables -w 5 -C FORWARD -m string --algo bm --string "BitTorrent protocol" -j DROP 2>/dev/null || iptables -w 5 -A FORWARD -m string --algo bm --string "BitTorrent protocol" -j DROP || report_guard "Install existing FORWARD policy rule" "$?"
+iptables -w 5 -C FORWARD -m string --algo bm --string "peer_id=" -j DROP 2>/dev/null || iptables -w 5 -A FORWARD -m string --algo bm --string "peer_id=" -j DROP || report_guard "Install existing FORWARD policy rule" "$?"
+iptables -w 5 -C FORWARD -m string --algo bm --string ".torrent" -j DROP 2>/dev/null || iptables -w 5 -A FORWARD -m string --algo bm --string ".torrent" -j DROP || report_guard "Install existing FORWARD policy rule" "$?"
+iptables -w 5 -C FORWARD -m string --algo bm --string "announce.php?passkey=" -j DROP 2>/dev/null || iptables -w 5 -A FORWARD -m string --algo bm --string "announce.php?passkey=" -j DROP || report_guard "Install existing FORWARD policy rule" "$?"
+iptables -w 5 -C FORWARD -m string --algo bm --string "torrent" -j DROP 2>/dev/null || iptables -w 5 -A FORWARD -m string --algo bm --string "torrent" -j DROP || report_guard "Install existing FORWARD policy rule" "$?"
+iptables -w 5 -C FORWARD -m string --algo bm --string "announce" -j DROP 2>/dev/null || iptables -w 5 -A FORWARD -m string --algo bm --string "announce" -j DROP || report_guard "Install existing FORWARD policy rule" "$?"
+iptables -w 5 -C FORWARD -m string --algo bm --string "info_hash" -j DROP 2>/dev/null || iptables -w 5 -A FORWARD -m string --algo bm --string "info_hash" -j DROP || report_guard "Install existing FORWARD policy rule" "$?"
 iptables-save > /etc/iptables.up.rules
 iptables-restore -t < /etc/iptables.up.rules
 netfilter-persistent save
@@ -911,8 +1052,8 @@ systemctl enable --now haproxy
 systemctl enable --now netfilter-persistent
 systemctl enable --now ws
 systemctl enable --now fail2ban
-history -c
-echo "unset HISTFILE" >> /etc/profile
+# Preserve administrator shell history.
+# Do not disable future administrator shell history.
 cd
 rm -f /root/openvpn
 rm -f /root/key.pem
@@ -930,7 +1071,7 @@ cp -a "$tmp/menu/optional-lib/." /usr/local/lib/autoscript-optional/ || { report
 rm -rf "$tmp/menu/optional-lib"
 chmod +x "$tmp/menu/"*; cp -a "$tmp/menu/." /usr/local/sbin/ || { report_guard "Copy menu files" "$?"; return 1; }
 install -d -m 700 /etc/autoscript-optional
-printf '%s\n' "$REPO" >/etc/autoscript-optional/repo
+printf '%s\n' "$REPO_BRANCH" >/etc/autoscript-optional/repo
 [[ ! -d "$V5_SOURCE/Optional" ]] || printf '%s\n' "$V5_SOURCE" >/etc/autoscript-optional/source
 rm -rf "$tmp"
 }
@@ -1044,7 +1185,7 @@ clear
 report_stage "HAProxy dependencies"
 first_setup
 report_stage "Xray folders"
-make_folder_xray
+make_folder_xray || { report_event FATAL "Existing account database" 1 "Fresh install blocked to protect subscriber records"; exit 1; }
 report_stage "Domain"
 report_private pasang_domain
 report_stage "Nginx package"
@@ -1091,6 +1232,12 @@ health_tmp=$(mktemp) && {
     repo_get Fls/health-management.sh "$health_tmp" && grep -qx '# AUTOSCRIPT SERVICE HEALTH V1' "$health_tmp" && bash -n "$health_tmp" && bash "$health_tmp" --install || { report_guard "Service health management" "$?"; echo "Health management gagal; jadwal reboot original tetap berlaku" >&2; }
     rm -f -- "$health_tmp"
 } || report_guard "Create health manager temporary file" "$?"
+report_stage "Firewall policy review"
+if command -v iptables >/dev/null 2>&1; then
+    if iptables -S INPUT 2>/dev/null | grep -qx -- '-P INPUT ACCEPT'; then
+        report_event WARN "Firewall INPUT" 0 "INPUT policy ACCEPT; review exposed ports and custom firewall before production"
+    fi
+fi
 report_stage "Installation notification"
 report_private restart_system
 }
@@ -1116,7 +1263,7 @@ if ! grep -q "^net.netfilter.nf_conntrack_tcp_timeout_time_wait" "$SYSCTL_CONF";
 fi
 sysctl -p >/dev/null 2>&1
 echo ""
-history -c
+# Preserve administrator shell history.
 rm -rf /root/menu
 # rm -rf /root/*.zip  # keep user files / local release
 # rm -rf /root/*.sh  # keep user files / local release

@@ -5,9 +5,11 @@ exec python3 - "$0" "$@" <<'PYHEALTH'
 import contextlib
 import fcntl
 import json
+import hashlib
 import os
 from pathlib import Path
 import stat
+import socket
 import subprocess
 import sys
 import tempfile
@@ -32,10 +34,37 @@ SCHEDULE = MARKER + (b'SHELL=/bin/sh\nPATH=/usr/local/sbin:/usr/local/bin:/sbin:
 CORE = ('xray', 'nginx', 'haproxy', 'ssh', 'dropbear', 'ws', 'fail2ban', 'vnstat', 'chrony')
 MONITOR = ('cron', 'limitvmess', 'limitvless', 'limittrojan', 'limitshadowsocks', 'vmip', 'vlip', 'trip')
 PROPS = ('Id', 'Names', 'LoadState', 'ActiveState', 'UnitFileState', 'Result', 'ExecMainStatus',
-         'RestartPreventExitStatus', 'Job')
+         'RestartPreventExitStatus', 'Job', 'InvocationID', 'FragmentPath', 'DropInPaths')
 COOLDOWN = 1800  # per unit, including failed start requests; monotonic, per boot
 MAX_GAP = 660    # don't combine observations from distant cron ticks
 MIN_GAP = 240    # distinct scheduled observations, not repeated manual checks
+
+HEARTBEAT_DIR = Path('/run/autoscript-heartbeat')
+HEARTBEAT_TIMEOUT = 600
+STOCK_HEARTBEAT_UNITS = {'limitvmess': 'a2aa8bafe067ed04d93cce5d52555801d980f3adbae3ef8b9027107de1c22734', 'limitvless': '90e3da1e31b54a2a13d46714088a09bd694ce0d4eec9232f0f3208bde2d9c6bc', 'limittrojan': '84da35996890e8590f23d74a77a6468517f2b255af53bde9465bc465de102a50', 'limitshadowsocks': '421c996336cc48128fe71d051fe679501da4fc5b2fa6e3927a1e8e8c5cf7f6cd', 'vmip': '671dcad9608dfaa6a0cd3d1cf0b04435268b71a81f57a68e5d01bfc5a2483df5', 'vlip': 'd784d63bec2b375f7405f6e68e158a47851873ad370727c888048c03d17ad459', 'trip': 'bd2211f63829627e4a68462b249fa5739b15dda12f9ca218749f7d3a030d58a1'}
+
+
+def heartbeat_status(unit, props):
+    # No restart for custom units, missing/old heartbeat, stale PID incarnation,
+    # disabled services, transitions, or administrator jobs.
+    if unit not in STOCK_HEARTBEAT_UNITS or props is None: return None
+    if props.get('ActiveState') != 'active' or props.get('UnitFileState') != 'enabled': return None
+    if props.get('Job') not in ('','0','0 /') or props.get('DropInPaths') != '': return None
+    invocation = props.get('InvocationID','')
+    if len(invocation) != 32 or any(c not in '0123456789abcdef' for c in invocation): return None
+    path = Path('/etc/systemd/system')/(unit+'.service')
+    if props.get('FragmentPath') != str(path): return None
+    try:
+        if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != STOCK_HEARTBEAT_UNITS[unit]: return None
+        entry = read_entry(HEARTBEAT_DIR/unit)
+        if entry is None: return 'heartbeat-unavailable'
+        owner, tick = entry[0].decode().split()
+        if owner != invocation: return 'heartbeat-unavailable'
+        age = float(Path('/proc/uptime').read_text().split()[0])-float(tick)
+        if 0 <= age <= HEARTBEAT_TIMEOUT: return 'active'
+        if age > HEARTBEAT_TIMEOUT: return 'heartbeat-stale'
+    except (OSError,ValueError,UnicodeError): pass
+    return 'heartbeat-unavailable'
 
 
 def safe_dir(path):
@@ -212,7 +241,28 @@ def save_state(value):
     atomic(STATE/'status.json', (json.dumps(value, sort_keys=True)+'\n').encode(), 0o600)
 
 
-def check(now=None):
+def probe_xray_api(props):
+    # Diagnostic only. Only probe the known local stats API, never external hosts.
+    if not props or props.get('ActiveState') != 'active': return 'not-active'
+    try:
+        with socket.create_connection(('127.0.0.1',10000),timeout=1): pass
+    except OSError:
+        return 'tcp-unreachable'
+    # Use the existing Xray stats API without reset, with a non-customer
+    # pattern. Discard all output except response shape; never log counters.
+    try:
+        result=subprocess.run(['/usr/local/bin/xray','api','statsquery','--server=127.0.0.1:10000','-pattern','autoscript-health-probe>>>'],capture_output=True,text=True,timeout=3)
+        if result.returncode: return 'api-unreachable'
+        value=json.loads(result.stdout)
+        if not isinstance(value,dict) or ('stat' in value and not isinstance(value['stat'],list)): return 'api-invalid-response'
+        return 'api-reachable'
+    except FileNotFoundError:
+        return 'api-client-unavailable'
+    except (OSError,subprocess.TimeoutExpired,ValueError):
+        return 'api-unreachable'
+
+
+def check(now=None, allow_recovery=True):
     if now is None: now = time.monotonic()
     previous = read_state()
     state = dict(previous)
@@ -222,6 +272,8 @@ def check(now=None):
         old = previous.get(unit, {})
         if not isinstance(old, dict): old = {}
         current = classification(snapshot.get(unit), unit in CORE)
+        if current == 'active':
+            current = heartbeat_status(unit, snapshot.get(unit)) or current
         prior = old.get('status')
         if prior != current and (current not in ('active','off-or-not-enabled','unavailable','inactive-or-transition') or str(prior).startswith('failed')):
             event(unit, current)
@@ -229,27 +281,49 @@ def check(now=None):
         last_attempt = old.get('attempt')
         if isinstance(last_attempt,(int,float)) and 0 <= now-last_attempt < COOLDOWN:
             entry['attempt'] = last_attempt
-        if current == 'failed-recoverable':
+        if current in ('failed-recoverable','heartbeat-stale'):
             observed = old.get('observed')
             entry['observed'] = now
             if prior == current and isinstance(observed,(int,float)) and 0 <= now-observed < MIN_GAP:
                 entry['observed'] = observed  # don't count rapid rechecks
             eligible = (prior == current and isinstance(observed,(int,float)) and
-                        MIN_GAP <= now-observed <= MAX_GAP and 'attempt' not in entry and requests < 2)
+                        MIN_GAP <= now-observed <= MAX_GAP and 'attempt' not in entry and requests < 2 and allow_recovery)
             if eligible:
                 # Recheck just before requesting a start. Never replace a queued
                 # administrator job, never reset-failed, enable, or restart a unit.
-                again = classification(show(unit), True)
+                latest = show(unit)
+                again = (heartbeat_status(unit, latest) if current == 'heartbeat-stale' else classification(latest, True))
                 if again == current:
                     entry['attempt'] = now
                     state[unit] = entry
                     save_state(state)  # persist cooldown even if the request fails
                     requests += 1
-                    result = command(['--no-block','--job-mode=fail','start',unit+'.service'])
-                    event(unit, 'start requested; verify next scan' if result is not None and result.returncode == 0 else 'start request failed; cooldown active')
+                    action = 'try-restart' if current == 'heartbeat-stale' else 'start'
+                    result = command(['--no-block','--job-mode=fail',action,unit+'.service'])
+                    event(unit, action+' requested; verify next scan' if result is not None and result.returncode == 0 else action+' request failed; cooldown active')
                 else:
                     entry = {'status': again, **({'attempt':entry['attempt']} if 'attempt' in entry else {})}
         state[unit] = entry
+    # Track sustained mutex contention without attempting to kill an owner
+    # whose quota reset or restore could be halfway through a transaction.
+    old_lock=previous.get('_quota_mutex',{})
+    if not isinstance(old_lock,dict): old_lock={}
+    if not allow_recovery:
+        since=old_lock.get('since',now)
+        if not isinstance(since,(int,float)) or since>now: since=now
+        blocked={'status':'busy','since':since}
+        if now-since >= 600:
+            blocked['status']='busy-over-10m'
+            if old_lock.get('status')!='busy-over-10m': event('quota-mutex','busy over 10 minutes; inspect owner, no forced recovery')
+        state['_quota_mutex']=blocked
+    else:
+        if old_lock.get('status')=='busy-over-10m': event('quota-mutex','available again')
+        state['_quota_mutex']={'status':'available'}
+    api_status=probe_xray_api(snapshot.get('xray'))
+    old_api=previous.get('_xray_api',{})
+    if api_status in ('tcp-unreachable','api-unreachable','api-invalid-response','api-client-unavailable') and (not isinstance(old_api,dict) or old_api.get('status')!=api_status):
+        event('xray-api',api_status+'; diagnostic only, no restart')
+    state['_xray_api']={'status':api_status}
     if state != previous: save_state(state)
     return 0
 
@@ -267,13 +341,15 @@ def main():
     with contextlib.ExitStack() as stack:
         # Same order as limit.sh: Optional Features before quota. Nonblocking;
         # no recovery while an installer/update/optional/quota transaction runs.
-        for name in (*LOCKS, OWN_LOCK):
+        for name in LOCKS[:2]:
             if not stack.enter_context(lock(name)): return 0
+        quota_available = stack.enter_context(lock(LOCKS[2]))
+        if not stack.enter_context(lock(OWN_LOCK)): return 0
         if read_entry(CRON) != (SCHEDULE, 0o644): return 0
         # Do not enqueue service starts during boot/shutdown/maintenance.
         system = command(['is-system-running'])
         if system is None or system.stdout.strip() not in ('running', 'degraded'): return 0
-        return check()
+        return check() if quota_available else check(allow_recovery=False)
 
 
 if __name__ == '__main__':

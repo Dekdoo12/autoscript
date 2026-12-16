@@ -141,13 +141,25 @@ def same_file(path, stream):
     return s is not None and (s.st_dev, s.st_ino) == (f.st_dev, f.st_ino)
 
 
-def trim(path, threshold):
+def trim(path, threshold, retain=False):
     s = regular(path)
     if s is None or s.st_size <= threshold: return
     stream = open_log(path)
     if stream is None: return
     with stream as f:
         if same_file(path, f) and os.fstat(f.fileno()).st_size > threshold:
+            if retain:
+                initial=os.fstat(f.fileno()).st_size
+                archive=path.with_name(path.name+'.autoscript-prev')
+                if regular(archive) is not None and archive.stat().st_uid != os.geteuid():
+                    raise OSError('unsafe diagnostic archive')
+                start=max(0,initial-threshold)
+                f.seek(start); data=f.read(initial-start)
+                if start: data=data.partition(b'\n')[2]
+                if not same_file(path,f) or os.fstat(f.fileno()).st_size != initial: return
+                atomic(archive,data,0o600)
+                # Never discard newly written records intentionally; log writer is not locked.
+                if not same_file(path,f) or os.fstat(f.fileno()).st_size != initial: return
             f.truncate(0)
 
 
@@ -198,9 +210,9 @@ def clean():
         failed = False
         for action in (lambda: clean_xray(int(time.time())),
                        lambda: trim(LOG / 'nginx/access.log', 0),
-                       lambda: trim(LOG / 'xray/error.log', 5*1024**2),
-                       lambda: trim(LOG / 'nginx/error.log', 5*1024**2),
-                       lambda: trim(LOG / 'syslog', 10*1024**2)):
+                       lambda: trim(LOG / 'xray/error.log', 5*1024**2, retain=True),
+                       lambda: trim(LOG / 'nginx/error.log', 5*1024**2, retain=True),
+                       lambda: trim(LOG / 'syslog', 10*1024**2, retain=True)):
             try: action()
             except OSError as exc:
                 print('log management:', exc, file=sys.stderr); failed = True

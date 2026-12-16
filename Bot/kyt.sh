@@ -6,8 +6,6 @@ domain=$(cat /etc/xray/domain)
 # Deteksi Sistem Operasi
 OS=$(grep -E '^ID=' /etc/os-release | cut -d '=' -f 2 | tr -d '"')
 VERSION=$(grep -E '^VERSION_ID=' /etc/os-release | cut -d '=' -f 2 | tr -d '"')
-rm -rf /var/lib/dpkg/stato* >/dev/null
-rm -rf /var/lib/dpkg/lock* >/dev/null
 # Fungsi untuk instalasi tanpa virtual environment
 install_without_env() {
     echo "Sistem tidak mendukung virtual environment. Melanjutkan instalasi tanpa venv."

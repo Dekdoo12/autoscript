@@ -165,10 +165,264 @@ sys.exit(int(failed))
 PYQUOTA
 }
 
+# Xray 1.8.24 stats are keyed by email, not by protocol. A shared email
+# cannot be assigned safely; leave its counter untouched for administrator review.
+quota_account_users() {
+    local -a sources=("$2")
+    [[ -z ${3:-} || ! -r $3 ]] || sources+=("$3")
+    awk -v marker="$1" '
+        $1 == "###" || $1 == "#&" || $1 == "#!" || $1 == "#!#" {
+            u=$2
+            if (u !~ /^[A-Za-z0-9_@-][A-Za-z0-9._@-]*$/) next
+            k=$1 SUBSEP u
+            if (!seen[k]++) count[u]++
+            if ($1 == marker && FILENAME == ARGV[1]) wanted[u]=1
+        }
+        END {
+            for (u in wanted) {
+                if (count[u] == 1) print u
+                else print "quota: ambiguous email across protocols; manual review required: " u > "/dev/stderr"
+            }
+        }' "${sources[@]}" | sort
+}
+
+quota_exact_record() {
+    python3 - "$1" "$2" "$3" <<'PYRECORD'
+import datetime, json, re, sys
+from pathlib import Path
+marker, user, source = sys.argv[1:]
+try:
+    lines = Path(source).read_text().splitlines()
+    values = set()
+    for i, line in enumerate(lines):
+        if line.split()[:2] != [marker, user]:
+            continue
+        parts = line.split()
+        if len(parts) != 3 or line != ' '.join(parts):
+            raise ValueError('non-stock marker')
+        expiry = parts[2]
+        if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', expiry):
+            raise ValueError('invalid expiry')
+        datetime.date.fromisoformat(expiry)
+        client = lines[i+1].strip()
+        if not client.startswith('},{'):
+            raise ValueError('invalid client fragment')
+        try: obj = json.loads(client[2:])
+        except json.JSONDecodeError: obj = json.loads(client[2:]+'}')
+        if obj.get('email') != user:
+            raise ValueError('email mismatch')
+        cred = obj.get('password' if marker in ('#!','#!#') else 'id')
+        if not isinstance(cred, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', cred):
+            raise ValueError('unsupported legacy credential')
+        values.add((expiry, cred))
+    if len(values) != 1:
+        raise ValueError('ambiguous account')
+    print(*values.pop())
+except (OSError, ValueError, TypeError, AttributeError, IndexError):
+    print('quota: account record validation failed; manual review required',file=sys.stderr)
+    sys.exit(1)
+PYRECORD
+}
+
+# Apply a quota lock/delete as a validated pair of file replacements. The
+# caller holds the shared mutex. Never clear usage when this operation fails.
+quota_apply_account() {
+    python3 - "$@" <<'PYAPPLY'
+import hashlib, json, os, re, stat, sys, tempfile
+from pathlib import Path
+protocol, user, expiry, credential, config_name, db_name, pending_name, state_name = sys.argv[1:]
+config, db, pending, state_path = map(Path, (config_name, db_name, pending_name, state_name))
+marker = {'vmess':'###', 'vless':'#&', 'trojan':'#!', 'shadowsocks':'#!#'}[protocol]
+
+def read_regular(path):
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,'rb') as stream:
+        st=os.fstat(stream.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise ValueError('not a private regular data file')
+        data=stream.read()
+        if stamp(data,os.fstat(stream.fileno()))!=stamp(data,st) or stamp(data,path.lstat())!=stamp(data,st):
+            raise ValueError('data file changed during read')
+    return data,st
+
+def replace(path, data, meta):
+    fd,tmp=tempfile.mkstemp(prefix='.quota-apply-', dir=path.parent)
+    try:
+        with os.fdopen(fd,'wb') as f:
+            os.fchown(f.fileno(),meta.st_uid,meta.st_gid)
+            os.fchmod(f.fileno(),stat.S_IMODE(meta.st_mode))
+            f.write(data); f.flush(); os.fsync(f.fileno())
+        os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def stamp(data, st):
+    return [st.st_dev,st.st_ino,st.st_mtime_ns,st.st_ctime_ns,hashlib.sha256(data).hexdigest()]
+
+def validate(data):
+    json.loads(re.sub(r'(?m)^\s*#.*\n','',data.decode()))
+
+try:
+    before, cm=read_regular(config)
+    validate(before)
+    lines=before.decode().splitlines(keepends=True); remove=set()
+    for i,line in enumerate(lines):
+        fields=line.split()
+        if fields[:2] != [marker,user]: continue
+        if fields != [marker,user,expiry] or i+1>=len(lines): raise ValueError('account changed')
+        client=lines[i+1].strip()
+        if not client.startswith('},{'): raise ValueError('unexpected client record')
+        try: obj=json.loads(client[2:])
+        except json.JSONDecodeError: obj=json.loads(client[2:]+'}')
+        if obj.get('email')!=user or obj.get('password' if protocol in ('trojan','shadowsocks') else 'id')!=credential:
+            raise ValueError('account identity changed')
+        remove.update((i,i+1))
+    if not remove: raise ValueError('account no longer present')
+    after=''.join(line for i,line in enumerate(lines) if i not in remove).encode()
+    validate(after)
+    try:
+        old,dm=read_regular(db)
+    except FileNotFoundError:
+        if protocol=='shadowsocks': raise
+        # Fresh installations do not always have a lock database until the
+        # first admin/IP lock. Initialize only a genuinely absent file.
+        fd=os.open(db,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+        with os.fdopen(fd,'wb') as f:
+            f.write(b'#vmess\n#vless\n#trojan\n'); f.flush(); os.fsync(f.fileno())
+        old,dm=read_regular(db)
+    rows=old.decode().splitlines(keepends=True)
+    if protocol!='shadowsocks' and not old.strip(): rows=['#vmess\n','#vless\n','#trojan\n']
+    if protocol=='shadowsocks':
+        matches=[i for i,line in enumerate(rows) if line.split()[:2]==['###',user]]
+        if len(matches)!=1 or rows[matches[0]].split()[2:3]!=[expiry]: raise ValueError('Shadowsocks database changed')
+        del rows[matches[0]]
+    else:
+        if any(line.split()[:2]==[marker,user] for line in rows): raise ValueError('account already locked')
+        anchors=[i for i,line in enumerate(rows) if line.strip()=='#'+protocol]
+        if len(anchors)!=1: raise ValueError('missing or duplicate lock section')
+        rows.insert(anchors[0]+1, f'{marker} {user} {expiry} {credential}\n')
+    new_db=''.join(rows).encode()
+    # Preserve timers only if the state was already synchronized with this
+    # exact lock database. An unknown legacy write must remain fail-closed.
+    owned=None
+    if protocol!='shadowsocks':
+        try:
+            raw, sm=read_regular(state_path); candidate=json.loads(raw)
+            if candidate.get('stamp')==stamp(old,dm) and isinstance(candidate.get('accounts'),dict):
+                owned=(raw,sm,candidate)
+        except (OSError,ValueError,TypeError,AttributeError): pass
+    def unchanged(path,data,meta):
+        current,st=read_regular(path)
+        return current==data and stamp(current,st)==stamp(data,meta)
+    if not unchanged(config,before,cm) or not unchanged(db,old,dm): raise ValueError('concurrent account change')
+    # Record restart intent before publishing any changes; a failed restart is
+    # retried by a quota worker, not treated as an applied lock.
+    created=False; published=False; new_meta=None
+    try:
+        try:
+            fd=os.open(pending,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600); created=True
+        except FileExistsError:
+            fd=os.open(pending,os.O_WRONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode): raise ValueError('invalid restart marker')
+        finally: os.close(fd)
+        replace(db,new_db,dm); published=True
+        _,new_meta=read_regular(db)
+        if not unchanged(config,before,cm) or not unchanged(db,new_db,new_meta): raise ValueError('concurrent account change')
+        replace(config,after,cm)
+    except (OSError,ValueError):
+        if published and new_meta is not None and unchanged(db,new_db,new_meta): replace(db,old,dm)
+        # Remove our own unused intent only after verifying no config change.
+        if created and read_regular(config)[0]==before and read_regular(db)[0]==old: pending.unlink(missing_ok=True)
+        raise
+    if owned is not None:
+        try:
+            raw,sm,candidate=owned
+            current,meta=read_regular(db)
+            if current==new_db and stamp(current,meta)==stamp(new_db,new_meta) and unchanged(state_path,raw,sm):
+                item=candidate['accounts'].get(protocol+':'+user)
+                if isinstance(item,dict):
+                    item.pop('pending',None); item.pop('recovery',None)
+                candidate['stamp']=stamp(current,meta)
+                replace(state_path,(json.dumps(candidate,separators=(',',':'),sort_keys=True)+'\n').encode(),sm)
+        except (OSError,ValueError,TypeError):
+            # The next Smart IP cycle will fail closed if the stamp is stale.
+            print('quota: ownership stamp could not be updated',file=sys.stderr)
+except (OSError,ValueError,TypeError,AttributeError,IndexError) as exc:
+    print('quota: account change rejected: '+type(exc).__name__,file=sys.stderr)
+    sys.exit(1)
+PYAPPLY
+}
+# Only retry a recorded failed apply; do not start an intentionally stopped
+# Xray service. Limit failed attempts to one per 30 seconds across workers.
+quota_retry_due() {
+    local pending=$1 now modified status
+    [[ -f $pending && ! -L $pending ]] || return 1
+    now=$(date +%s) || return 1
+    modified=$(stat -c %Y -- "$pending") || return 1
+    (( now - modified >= 30 )) || return 1
+    status=$(systemctl is-active xray 2>/dev/null) || :
+    [[ $status == active ]] || { [[ $status == failed ]] && systemctl is-enabled --quiet xray; }
+}
+
+quota_decimal() {
+    local n=$1 LC_ALL=C
+    [[ $n =~ ^[0-9]+$ ]] || return 1
+    while [[ ${#n} -gt 1 && $n == 0* ]]; do n=${n#0}; done
+    [[ ${#n} -lt 19 || ( ${#n} -eq 19 && ! $n > 9223372036854775807 ) ]] || return 1
+    printf '%s\n' "$n"
+}
+
 # Serialize quota workers (including original lock/delete actions) without
 # modifying other services or the Xray API port.
 # Prevent a second instance of the same quota worker, including manual starts.
 # Separate from the per-iteration mutex shared with Smart IP and log cleanup.
+# AUTOSCRIPT_QUOTA_CHECKPOINT_V1
+# Internal mode: caller must provide the shared quota lock FD. Never enforce
+# a quota or restart from this mode; only collect active unambiguous counters.
+quota_checkpoint_mode() {
+  local fd=$1 marker=$2 protocol=$3
+  [[ $EUID == 0 && $fd =~ ^[0-9]+$ && -e /proc/$$/fd/$fd ]] || return 1
+  [[ /proc/$$/fd/$fd -ef /run/lock/autoscript-xray-quota.lock ]] || return 1
+  flock -n "$fd" || return 1
+  local -a users=()
+  mapfile -t users < <(quota_account_users "$marker" /etc/xray/config.json /etc/xray/.lock.db)
+  if [[ $protocol == shadowsocks ]]; then
+    [[ -r /etc/shadowsocks/.shadowsocks.db ]] || return 0
+    mapfile -t users < <(printf '%s\n' "${users[@]}" | awk 'NR==FNR {if ($1=="###") member[$2]=1; next} $0 in member' /etc/shadowsocks/.shadowsocks.db -)
+  fi
+  quota_collect "$protocol" "${users[@]}"
+}
+quota_checkpoint_peers() {
+  local p path
+  for p in vmess vless trojan shadowsocks; do
+    path="/etc/xray/limit.$p"
+    [[ -x $path && ! -L $path ]] || continue
+    grep -Fxq '# AUTOSCRIPT_QUOTA_CHECKPOINT_V1' "$path" || continue
+    systemctl is-active --quiet "limit$p" || continue
+    # Synchronous accounting under shared mutex; failure must not disable enforcement.
+    "$path" --checkpoint 9 || echo "quota: checkpoint incomplete for $p" >&2
+  done
+}
+# Record successful worker cycles in tmpfs, at most once per 30 seconds.
+quota_heartbeat() {
+  [[ ${INVOCATION_ID:-} =~ ^[0-9a-f]{32}$ ]] || return 0
+  local dir=/run/autoscript-heartbeat tick rest tmp
+  (( SECONDS >= heartbeat_next )) || return 0
+  read -r tick rest </proc/uptime || return 0
+  mkdir -p -m 700 "$dir" && [[ -d $dir && ! -L $dir && -O $dir && $(stat -c %a "$dir") == 700 ]] || return 0
+  tmp=$(mktemp "$dir/.limit$quota_protocol.XXXXXXXX") || return 0
+  (umask 077; printf '%s %s\n' "$INVOCATION_ID" "$tick" >"$tmp") && mv -fT -- "$tmp" "$dir/limit$quota_protocol" || rm -f -- "$tmp"
+  heartbeat_next=$((SECONDS+30))
+  return 0
+}
+quota_protocol=vless
+heartbeat_next=0
+if [[ ${1:-} == --checkpoint ]]; then
+    [[ $# == 2 ]] || exit 1
+    quota_checkpoint_mode "$2" '#&' vless
+    exit $?
+fi
 worker_dir=/run/autoscript-quota-workers
 if ! mkdir -p -m 700 "$worker_dir" || [[ ! -d $worker_dir || -L $worker_dir || ! -O $worker_dir ]] || ! chmod 700 "$worker_dir"; then
     echo 'quota: cannot secure worker lock directory' >&2; exit 1
@@ -177,32 +431,39 @@ exec 8>"$worker_dir/vless.lock" || exit 1
 if ! flock -n 8; then
     echo 'quota: vless worker already running' >&2; exit 75
 fi
+quota_heartbeat
 while true; do
   sleep 5
   exec 9>/run/lock/autoscript-xray-quota.lock || continue
   if ! flock -x 9; then exec 9>&-; continue; fi
   if [[ ! -r /etc/xray/config.json ]]; then exec 9>&-; continue; fi
-  mapfile -t data < <(awk -v marker='#&' '$1 == marker && $2 != "" && $2 != "." && $2 != ".." && $2 !~ /\// {print $2}' /etc/xray/config.json | sort -u)
-  quota_collect vless "${data[@]}"
+  mapfile -t data < <(quota_account_users '#&' /etc/xray/config.json /etc/xray/.lock.db)
+  collect_rc=0
+  quota_collect vless "${data[@]}" || collect_rc=$?
 # Check ur Account. Apply all quota actions before a single restart.
   restart_needed=0
+  pending_restart=/run/autoscript-xray-quota-restart.pending
   notice_users=(); notice_totals=(); notice_caps=()
 for user in "${data[@]}"
   do
+    if [[ ! $user =~ ^[A-Za-z0-9_@-][A-Za-z0-9._@-]*$ ]]; then
+      echo "quota: unsafe legacy lock username; manual review required" >&2
+      continue
+    fi
     if [ -e /etc/vless/${user} ]; then
       checkLimit=$(cat "/etc/vless/${user}");
-      [[ $checkLimit =~ ^[0-9]+$ ]] || continue
+      checkLimit=$(quota_decimal "$checkLimit") || continue
       if [[ ${checkLimit} -gt 1 ]]; then
       if [ -e /etc/limit/vless/${user} ]; then
       Usage=$(cat "/etc/limit/vless/${user}");
-      [[ $Usage =~ ^[0-9]+$ ]] || continue
+      Usage=$(quota_decimal "$Usage") || continue
       total=$(con ${Usage})
       total2=$(con ${checkLimit})
       if [[ ${Usage} -gt ${checkLimit} ]]; then
-    uuid=$(grep -E "^},{" "/etc/xray/config.json" |  grep -i '"'"${user}"'"' | cut -d " " -f 2 | cut -d '"' -f 2 | uniq )
-    exp=$(grep -wE "^#& $user" "/etc/xray/config.json" | cut -d ' ' -f 3 | sort | uniq)
-    sed -i '/#vless$/a\#& '"$user $exp $uuid"'' /etc/xray/.lock.db
-    sed -i "/^#& $user $exp/,/^},{/d" /etc/xray/config.json && restart_needed=1
+    record=$(quota_exact_record '#&' "$user" /etc/xray/config.json) || continue
+    read -r exp uuid <<< "$record"
+    quota_apply_account vless "$user" "$exp" "$uuid" /etc/xray/config.json /etc/xray/.lock.db "$pending_restart" /var/lib/autoscript-limit-ip/state.json || { collect_rc=1; continue; }
+    restart_needed=1
       notice_users+=("$user"); notice_totals+=("$total"); notice_caps+=("${total2:-}")
       rm -rf /etc/limit/vless/${user}
 	  sed -i "d" /etc/vless/$user
@@ -219,12 +480,18 @@ for user in "${data[@]}"
       echo ""
     fi
   done
-  if (( restart_needed )); then
-    if ! systemctl restart xray >/dev/null 2>&1; then
-      echo "quota: Xray restart failed; check service and committed account changes" >&2
+  if (( restart_needed )) || quota_retry_due "$pending_restart"; then
+    quota_checkpoint_peers
+    if systemctl restart xray >/dev/null 2>&1; then
+      rm -f -- "$pending_restart"
+    else
+      touch -- "$pending_restart"
+      collect_rc=1
+      echo "quota: Xray restart failed; retry pending while monitoring is enabled" >&2
     fi
   fi
   exec 9>&-
+  (( collect_rc != 0 )) || quota_heartbeat
   # Telegram I/O must not postpone application of locks or hold shared mutex.
   for i in "${!notice_users[@]}"; do
     user=${notice_users[i]}; total=${notice_totals[i]}; total2=${notice_caps[i]}

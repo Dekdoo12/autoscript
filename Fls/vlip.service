@@ -2,14 +2,14 @@
 Description=Smart Limit IP Xray (vlip)
 After=xray.service
 
-StartLimitIntervalSec=60s
-StartLimitBurst=8
+StartLimitIntervalSec=120s
+StartLimitBurst=5
 
 [Service]
 Type=simple
 User=root
 NoNewPrivileges=true
-ExecStart=/bin/bash -c 'while true; do /usr/bin/limit-ip vlip || sleep 5; done'
+ExecStart=/bin/bash -c 'while true; do /usr/bin/limit-ip vlip || exit $?; done'
 
 Restart=always
 RestartSec=10s

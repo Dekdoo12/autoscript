@@ -3,8 +3,8 @@ Description=Limit Usage Xray Service
 # FighterTunnel
 After=syslog.target network-online.target
 
-StartLimitIntervalSec=60s
-StartLimitBurst=8
+StartLimitIntervalSec=120s
+StartLimitBurst=5
 
 [Service]
 User=root

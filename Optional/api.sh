@@ -2,7 +2,8 @@
 install_api() {
  local tmp rc
  tmp=$(mktemp) || return
- curl -fLsS --retry 2 'https://drive.google.com/uc?export=download&id=1N6iGa4XC_yk-81oEih9ujj2lYFU2XNpL' -o "$tmp" || { rm -f "$tmp"; return 1; }
+ curl -fLsS --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 'https://drive.google.com/uc?export=download&id=1N6iGa4XC_yk-81oEih9ujj2lYFU2XNpL' -o "$tmp" || { rm -f "$tmp"; return 1; }
+ optional_external_verify api-installer "$tmp" || { rm -f "$tmp"; return 1; }
  if [[ $(head -c4 "$tmp") != $'\x7fELF' && $(head -c2 "$tmp") != '#!' ]]; then echo 'Installer API tidak valid / URL berubah'; rm -f "$tmp"; return 1; fi
  install -m 700 "$tmp" /root/apiserver || { rm -f "$tmp"; return 1; }; rm -f "$tmp"
  (cd /root && ./apiserver apisellvpn)
