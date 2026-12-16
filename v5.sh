@@ -1,38 +1,147 @@
 #!/bin/bash
 export DEBIAN_FRONTEND=noninteractive
-if [[ $EUID -ne 0 ]]; then echo "Jalankan sebagai root."; exit 1; fi
-if [[ $(uname -m) != x86_64 ]]; then echo "Arsitektur yang didukung: x86_64."; exit 1; fi
-[[ -r /etc/os-release ]] || { echo "Identitas OS tidak tersedia."; exit 1; }
+
+# Report stage state only; do not persist command text, credentials or tokens.
+declare -A INSTALL_STATUS
+declare -a INSTALL_ROWS
+INSTALL_FAILED=0
+INSTALL_SKIPPED=0
+INSTALL_OK=0
+INSTALL_WARN=0
+INSTALL_FINISHED=0
+INSTALL_REPORT=
+INSTALL_FATAL=
+INSTALL_STARTED=$(date +%s)
+if [[ $EUID == 0 ]]; then
+    INSTALL_REPORT=$(umask 077; mktemp /var/log/autoscript-install.XXXXXX.log) || INSTALL_REPORT=
+fi
+install_note() {
+    printf '%s\n' "$*"
+    if [[ -n $INSTALL_REPORT ]]; then printf '%s\n' "$*" >>"$INSTALL_REPORT" || :; fi
+}
+install_result() {
+    local label=$1 status=$2 detail=${3:-}
+    INSTALL_STATUS["$label"]=$status
+    INSTALL_ROWS+=("$status | $label${detail:+ | $detail}")
+    case "$status" in OK) ((INSTALL_OK+=1));; GAGAL) ((INSTALL_FAILED+=1));; DILEWATI) ((INSTALL_SKIPPED+=1));; PERINGATAN) ((INSTALL_WARN+=1));; esac
+    install_note "$status | $label${detail:+ | $detail}"
+}
+install_error() {
+    local rc=$1 line=$2
+    ((STEP_ERRORS+=1))
+    STEP_LAST_RC=$rc
+    install_note "  Peringatan: kode $rc pada baris $line (tahap $STEP_NAME)"
+    return 0
+}
+run_step() {
+    local label=$1 rc STEP_ERRORS=0 STEP_LAST_RC=0 STEP_NAME=$1
+    shift
+    install_note ">>> $label"
+    # Deliberately not an if/|| invocation: ERR can see unchecked failures inside functions.
+    set -E
+    trap 'install_error "$?" "$LINENO"' ERR
+    "$@"
+    rc=$?
+    trap - ERR
+    set +E
+    if ((rc || STEP_ERRORS)); then
+        install_result "$label" GAGAL "kode ${STEP_LAST_RC:-$rc}; return $rc; error terdeteksi $STEP_ERRORS"
+    else
+        install_result "$label" OK
+    fi
+    return 0
+}
+run_after() {
+    local label=$1 dependency=$2
+    shift 2
+    if [[ ${INSTALL_STATUS[$dependency]:-} != OK ]]; then
+        install_result "$label" DILEWATI "prasyarat $dependency belum berhasil"
+    else
+        run_step "$label" "$@"
+    fi
+    return 0
+}
+fatal_install() {
+    INSTALL_FATAL=$*
+    install_result "Pemeriksaan awal" GAGAL "$INSTALL_FATAL"
+    exit 1
+}
+finish_install() {
+    local rc=$? line ans
+    trap - EXIT ERR
+    if (( ! INSTALL_FINISHED )) && [[ -z $INSTALL_FATAL ]]; then
+        install_result "Installer terhenti" GAGAL "kode $rc"
+    fi
+    install_note ""
+    install_note "========== RINGKASAN INSTALASI =========="
+    for line in "${INSTALL_ROWS[@]}"; do install_note "$line"; done
+    install_note "Berhasil: $INSTALL_OK | Gagal: $INSTALL_FAILED | Dilewati: $INSTALL_SKIPPED | Peringatan: $INSTALL_WARN"
+    if [[ -n $INSTALL_REPORT ]]; then printf 'Ringkasan tersimpan: %s\n' "$INSTALL_REPORT"; fi
+    if (( INSTALL_FINISHED && ! INSTALL_FAILED && ! INSTALL_SKIPPED && rc == 0 )); then
+        install_note "INSTALASI SELESAI - semua tahap tercatat OK."
+        if [[ -t 0 && -t 1 ]]; then
+            read -rp "Reboot VPS sekarang? [y/N]: " ans || :
+            if [[ $ans == y || $ans == Y ]]; then reboot || install_note "Reboot gagal; lakukan manual."; fi
+        fi
+    else
+        install_note "INSTALASI BELUM LENGKAP - jangan anggap semua service siap; tidak reboot otomatis."
+        rc=1
+        if [[ -t 0 && -t 1 ]]; then
+            read -rp "Tekan Enter setelah membaca ringkasan untuk menutup installer..." ans || :
+        fi
+    fi
+    exit "$rc"
+}
+trap finish_install EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Retry each package only if the grouped transaction fails; missing packages do not block others.
+install_packages() {
+    local pkg rc=0
+    if apt-get install -y "$@"; then return 0; fi
+    for pkg in "$@"; do
+        if ! apt-get install -y "$pkg"; then
+            install_note "  Paket gagal: $pkg"
+            rc=1
+        fi
+    done
+    return "$rc"
+}
+if [[ $EUID -ne 0 ]]; then fatal_install "Jalankan sebagai root."; fi
+if [[ $(uname -m) != x86_64 ]]; then fatal_install "Arsitektur yang didukung: x86_64."; fi
+[[ -r /etc/os-release ]] || { fatal_install "Identitas OS tidak tersedia."; }
 . /etc/os-release
 case "$ID:${VERSION_ID:-}" in
     ubuntu:20.04|ubuntu:22.04|ubuntu:24.04|debian:11|debian:12|debian:13) ;;
     ubuntu:*|debian:*) echo "Peringatan: $PRETTY_NAME di luar target kompatibilitas." ;;
-    *) echo "Hanya Debian dan Ubuntu didukung."; exit 1 ;;
+    *) fatal_install "Hanya Debian dan Ubuntu didukung." ;;
 esac
 # Check systemd before touching packages, firewall or accounts. Degraded is allowed.
-command -v systemctl >/dev/null && timeout 8 systemctl show -p Version --value >/dev/null 2>&1 || { echo "systemd tidak dapat diakses. Gunakan VPS dengan systemd aktif."; exit 1; }
-if [[ $(systemd-detect-virt 2>/dev/null) == openvz ]]; then echo "OpenVZ tidak didukung."; exit 1; fi
-command -v flock >/dev/null || { echo "util-linux/flock diperlukan."; exit 1; }
-mkdir -p /run/lock || exit 1
+command -v systemctl >/dev/null && timeout 8 systemctl show -p Version --value >/dev/null 2>&1 || { fatal_install "systemd tidak dapat diakses. Gunakan VPS dengan systemd aktif."; }
+if [[ $(systemd-detect-virt 2>/dev/null) == openvz ]]; then fatal_install "OpenVZ tidak didukung."; fi
+command -v flock >/dev/null || { fatal_install "util-linux/flock diperlukan."; }
+mkdir -p /run/lock || fatal_install "Tidak dapat membuat direktori lock."
 # Refuse destructive reinstall before changing any system settings or packages.
-exec 9>/run/lock/autoscript-install.lock
-flock -n 9 || { echo "Instalasi lain sedang berjalan."; exit 1; }
+exec 9>/run/lock/autoscript-install.lock || fatal_install "Tidak dapat membuka lock."
+flock -n 9 || { fatal_install "Instalasi lain sedang berjalan."; }
 for existing in /etc/autoscript-optional/repo /etc/xray/config.json /etc/xray/.lock.db /etc/ssh/.ssh.db /etc/vmess/.vmess.db /etc/vless/.vless.db /etc/trojan/.trojan.db /etc/bot/.bot.db /usr/local/sbin/optional-features; do
     if [[ -e "$existing" || -L "$existing" ]]; then
-        echo "Instalasi lama terdeteksi ($existing). Data tidak diubah. Gunakan UPDATE SCRIPT di README.md." >&2
-        exit 1
+        fatal_install "Instalasi lama terdeteksi ($existing). Data tidak diubah. Gunakan UPDATE SCRIPT di README.md."
     fi
 done
 [[ ! -w /proc/sys/net/ipv6/conf/all/disable_ipv6 ]] || echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6
 # Bootstrap package manager and basic dependencies
-dpkg --configure -a || exit 1
-apt-get -f install -y || exit 1
-apt-get update || exit 1
-apt-get install -y ca-certificates wget curl jq at screen ruby python3 util-linux iproute2 procps unzip || exit 1
-update-ca-certificates
+run_step "DPKG configure" dpkg --configure -a
+run_step "APT repair" apt-get -f install -y
+run_step "APT update" apt-get update
+run_step "Paket bootstrap" install_packages ca-certificates wget curl jq at screen ruby python3 util-linux iproute2 procps unzip
+run_step "CA certificates" update-ca-certificates
 # Optional cosmetic package; installer must continue if unavailable
-apt-get install -y wondershaper lolcat >/dev/null 2>&1 || true
-gem install lolcat >/dev/null 2>&1 || true
+for pkg in wondershaper lolcat; do
+    apt-get install -y "$pkg" >/dev/null 2>&1 || install_result "Paket tambahan $pkg" PERINGATAN "Paket kosmetik tidak tersedia"
+done
+gem install lolcat >/dev/null 2>&1 || install_result "Gem lolcat" PERINGATAN "Paket kosmetik tidak tersedia"
 Green="\e[92;1m"
 RED="\033[1;31m"
 YELLOW="\033[33m"
@@ -47,14 +156,14 @@ NC='\e[0m'
 red='\e[1;31m'
 green='\e[0;32m'
 TIME=$(date '+%d %b %Y')
-ipsaya=$(wget -qO- ipinfo.io/ip)
-mkdir -p /etc/bin || exit 1
-printf "%s\n" "$ipsaya" > /etc/bin/.ipvps || exit 1
+ipsaya=$(wget --timeout=10 --tries=2 -qO- https://ipinfo.io/ip)
+save_ip() { mkdir -p /etc/bin && printf "%s\n" "$ipsaya" > /etc/bin/.ipvps; }
+run_step "Simpan IP VPS" save_ip
 TIMES="10"
 eval $(wget -qO- "https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Fls/botkey")
 URL="https://api.telegram.org/bot$KEY/sendMessage"
 clear
-export IP=$( curl -sS icanhazip.com )
+export IP=$( curl -sS --connect-timeout 8 --max-time 15 icanhazip.com )
 clear
 clear && clear && clear
 clear;clear;clear
@@ -63,20 +172,8 @@ echo -e "\033[96;1m              WELCOME TO SRICPT  KIZARU STORE VPN            
 echo -e "${YELLOW}----------------------------------------------------------${NC}"
 echo ""
 sleep 3
-if [[ $( uname -m | awk '{print $1}' ) == "x86_64" ]]; then
-echo -e "${OK} Your Architecture Is Supported ( ${green}$( uname -m )${NC} )"
-else
-echo -e "${ERROR} Your Architecture Is Not Supported ( ${YELLOW}$( uname -m )${NC} )"
-exit 1
-fi
-if [[ $( cat /etc/os-release | grep -w ID | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/ID//g' ) == "ubuntu" ]]; then
-echo -e "${OK} Your OS Is Supported ( ${green}$( cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g' )${NC} )"
-elif [[ $( cat /etc/os-release | grep -w ID | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/ID//g' ) == "debian" ]]; then
-echo -e "${OK} Your OS Is Supported ( ${green}$( cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g' )${NC} )"
-else
-echo -e "${ERROR} Your OS Is Not Supported ( ${YELLOW}$( cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g' )${NC} )"
-exit 1
-fi
+echo -e "${OK} Architecture: $(uname -m)"
+echo -e "${OK} Operating System: ${PRETTY_NAME:-$ID}"
 if [[ $ipsaya == "" ]]; then
 echo -e "${ERROR} IP Address ( ${RED}Not Detected${NC} )"
 else
@@ -86,28 +183,20 @@ echo ""
 read -p "$( echo -e "Press ${GRAY}[ ${NC}${green}Enter${NC} ${GRAY}]${NC} For Starting Installation") "
 echo ""
 clear
-if [ "${EUID}" -ne 0 ]; then
-echo "You need to run this script as root"
-exit 1
-fi
-if [ "$(systemd-detect-virt)" == "openvz" ]; then
-echo "OpenVZ is not supported"
-exit 1
-fi
 red='\e[1;31m'
 green='\e[0;32m'
 NC='\e[0m'
-MYIP=$(curl -sS ipv4.icanhazip.com)
+MYIP=$(curl -sS --connect-timeout 8 --max-time 15 ipv4.icanhazip.com)
 echo -e "\e[32mloading...\e[0m"
 clear
-MYIP=$(curl -sS ipv4.icanhazip.com)
+MYIP=$(curl -sS --connect-timeout 8 --max-time 15 ipv4.icanhazip.com)
 echo -e "\e[32mloading...\e[0m"
 clear
 clear
 rm -f /usr/bin/user
-username=$(curl https://raw.githubusercontent.com/kizaruvpn/izinsc/main/ip | grep $MYIP | awk '{print $2}')
+username=$(curl -fsS --connect-timeout 10 --max-time 20 https://raw.githubusercontent.com/kizaruvpn/izinsc/main/ip | grep $MYIP | awk '{print $2}')
 echo "$username" >/usr/bin/user
-expx=$(curl https://raw.githubusercontent.com/kizaruvpn/izinsc/main/ip | grep $MYIP | awk '{print $3}')
+expx=$(curl -fsS --connect-timeout 10 --max-time 20 https://raw.githubusercontent.com/kizaruvpn/izinsc/main/ip | grep $MYIP | awk '{print $3}')
 echo "$expx" >/usr/bin/e
 username=$(cat /usr/bin/user)
 exp=$(cat /usr/bin/e)
@@ -125,7 +214,7 @@ mai="datediff "$Exp" "$DATE""
 Info="(${green}Active${NC})"
 Error="(${RED}ExpiRED${NC})"
 today=`date -d "0 days" +"%Y-%m-%d"`
-Exp1=$(curl https://raw.githubusercontent.com/kizaruvpn/izinsc/main/ip | grep $MYIP | awk '{print $4}')
+Exp1=$(curl -fsS --connect-timeout 10 --max-time 20 https://raw.githubusercontent.com/kizaruvpn/izinsc/main/ip | grep $MYIP | awk '{print $4}')
 if [[ $today < $Exp1 ]]; then
 sts="${Info}"
 else
@@ -155,7 +244,7 @@ function print_error() {
 echo -e "${ERROR} ${REDBG} $1 ${FONT}"
 }
 function print_success() {
-if [[ 0 -eq $? ]]; then
+if [[ 0 -eq $? && ${STEP_ERRORS:-0} == 0 ]]; then
 echo -e "${green} =============================== ${FONT}"
 echo -e "${Green} # $1 berhasil dipasang"
 echo -e "${green} =============================== ${FONT}"
@@ -169,18 +258,20 @@ else
 print_error "The current user is not the root user, please switch to the root user and run the script again"
 fi
 }
+prepare_xray_dirs() {
 print_install "Membuat direktori xray"
 mkdir -p /etc/xray
-curl -s ifconfig.me > /etc/xray/ipvps
+printf "%s\n" "$ipsaya" > /etc/xray/ipvps
 touch /etc/xray/domain
 mkdir -p /var/log/xray
 chown www-data.www-data /var/log/xray
 chmod +x /var/log/xray
 touch /var/log/xray/access.log
 touch /var/log/xray/error.log
-chown www-data:www-data /var/log/xray/access.log /var/log/xray/error.log || exit 1
-chmod 640 /var/log/xray/access.log /var/log/xray/error.log || exit 1
+chown www-data:www-data /var/log/xray/access.log /var/log/xray/error.log || return 1
+chmod 640 /var/log/xray/access.log /var/log/xray/error.log || return 1
 mkdir -p /var/lib/kyt >/dev/null 2>&1
+}
 while IFS=":" read -r a b; do
 case $a in
 "MemTotal") ((mem_used+=${b/kB})); mem_total="${b/kB}" ;;
@@ -196,12 +287,14 @@ export tanggal=`date -d "0 days" +"%d-%m-%Y - %X" `
 export OS_Name=$( cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/PRETTY_NAME//g' | sed 's/=//g' | sed 's/"//g' )
 export Kernel=$( uname -r )
 export Arch=$( uname -m )
-export IP=$( curl -sS ipv4.icanhazip.com )
+export IP=$( curl -sS --connect-timeout 8 --max-time 15 ipv4.icanhazip.com )
 function first_setup(){
-timedatectl set-timezone Asia/Jakarta || return 1
+local rc=0
+timedatectl set-timezone Asia/Jakarta || rc=1
 echo "Setup Dependencies $PRETTY_NAME"
-apt-get update || return 1
-apt-get -y install haproxy || return 1
+apt-get update || rc=1
+install_packages haproxy || rc=1
+return "$rc"
 }
 clear
 function nginx_install() {
@@ -209,24 +302,25 @@ print_install "Setup nginx For OS Is $PRETTY_NAME"
 apt-get install nginx -y || return 1
 }
 function base_package() {
+local rc=0
 clear
 print_install "Menginstall Packet Yang Dibutuhkan"
-apt-get install -y at zip unzip pwgen openssl socat cron bash-completion figlet || return 1
+install_packages at zip unzip pwgen openssl socat cron bash-completion figlet || rc=1
 # Do not perform an unsolicited full distro upgrade during script installation.
 # autoremove intentionally skipped during installation to avoid removing required packages
-apt-get install -y debconf-utils util-linux bsdextrautils || apt-get install -y debconf-utils util-linux bsdmainutils || return 1
+apt-get install -y debconf-utils util-linux bsdextrautils || apt-get install -y debconf-utils util-linux bsdmainutils || rc=1
 apt-get remove --purge exim4 -y
 apt-get remove --purge ufw firewalld apache2 -y
-apt-get install -y --no-install-recommends software-properties-common || echo "software-properties-common tidak tersedia; dilewati."
+apt-get install -y --no-install-recommends software-properties-common || install_result "software-properties-common" PERINGATAN "Paket tambahan dilewati"
 echo iptables-persistent iptables-persistent/autosave_v4 boolean true | debconf-set-selections
 echo iptables-persistent iptables-persistent/autosave_v6 boolean true | debconf-set-selections
-apt-get install -y rsyslog python3-systemd || return 1
+install_packages rsyslog python3-systemd || rc=1
 # Fresh install: use native journal backend when available, without replacing custom jail files.
 if systemctl is-active --quiet systemd-journald.service; then
-    install -d -m 755 /etc/fail2ban/jail.d || return 1
-    [[ -e /etc/fail2ban/jail.d/90-autoscript-ssh.local ]] || printf "[sshd]\nbackend = systemd\n" >/etc/fail2ban/jail.d/90-autoscript-ssh.local || return 1
+    install -d -m 755 /etc/fail2ban/jail.d || rc=1
+    [[ -e /etc/fail2ban/jail.d/90-autoscript-ssh.local ]] || printf "[sshd]\nbackend = systemd\n" >/etc/fail2ban/jail.d/90-autoscript-ssh.local || rc=1
 fi
-apt-get -y install \
+install_packages \
   gawk iptables iptables-persistent netfilter-persistent figlet ruby libxml-parser-perl \
   squid nmap screen curl jq bzip2 gzip coreutils rsyslog logrotate iftop htop zip unzip net-tools \
   sed gnupg bc apt-transport-https build-essential dirmngr libxml-parser-perl \
@@ -235,15 +329,15 @@ apt-get -y install \
   libcap-ng-dev libcap-ng-utils libselinux1-dev libcurl4-openssl-dev flex bison make \
   libnss3-tools libevent-dev xl2tpd apt git libjpeg-dev \
   zlib1g-dev python3 python3-venv build-essential nodejs nginx php \
-  php-fpm php-cli php-mysql squid libcurl4-openssl-dev lsb-release python3-systemd openssh-server || return 1
+  php-fpm php-cli php-mysql squid libcurl4-openssl-dev lsb-release python3-systemd openssh-server || rc=1
 for pkg in neofetch speedtest-cli shc p7zip-full; do
-    apt-get install -y "$pkg" >/dev/null 2>&1 || echo "Paket tambahan $pkg tidak tersedia; dilewati."
+    apt-get install -y "$pkg" >/dev/null 2>&1 || install_result "Paket tambahan $pkg" PERINGATAN "Paket tambahan dilewati"
 done
 apt purge -y apache2 stunnel4 stunnel
-systemctl enable chrony --now || return 1
+systemctl enable chrony --now || rc=1
 chronyc sourcestats -v
 chronyc tracking -v
-print_success "Packet Yang Dibutuhkan"
+return "$rc"
 }
 clear
 # Hostname only: reject malformed input before interpolation into configs.
@@ -369,22 +463,10 @@ rm -f "$installer"
 [[ -x /usr/local/bin/xray ]] && /usr/local/bin/xray version >/dev/null || return 1
 repo_get Cfg/config.json /etc/xray/config.json || return 1
 if grep -Eq '"protocol"[[:space:]]*:[[:space:]]*"shadowsocks"' /etc/xray/config.json; then echo "Repo lama: konfigurasi optional belum tersedia" >&2; return 1; fi
-wget -O /etc/systemd/system/runn.service "${REPO}Fls/runn.service" >/dev/null 2>&1
+repo_get Fls/runn.service /etc/systemd/system/runn.service || return 1
 domain=$(cat /etc/xray/domain)
 IPVS=$(cat /etc/xray/ipvps)
 print_success "Core Xray 1.8.24"
-clear
-curl -s ipinfo.io/city >>/etc/xray/city
-curl -s ipinfo.io/org | cut -d " " -f 2-10 >>/etc/xray/isp
-print_install "Memasang Konfigurasi Packet"
-repo_get Cfg/haproxy.cfg /etc/haproxy/haproxy.cfg || return 1
-repo_get Cfg/xray.conf /etc/nginx/conf.d/xray.conf || return 1
-sed -i "s/xxx/${domain}/g" /etc/haproxy/haproxy.cfg
-sed -i "s/xxx/${domain}/g" /etc/nginx/conf.d/xray.conf
-repo_get Cfg/nginx.conf /etc/nginx/nginx.conf || return 1
-test -s /etc/xray/xray.crt && test -s /etc/xray/xray.key || { echo "SSL belum tersedia" >&2; return 1; }
-(umask 077; cat /etc/xray/xray.crt /etc/xray/xray.key > /etc/haproxy/hap.pem.new) && chmod 600 /etc/haproxy/hap.pem.new && mv -f /etc/haproxy/hap.pem.new /etc/haproxy/hap.pem || return 1
-nginx -t && haproxy -c -f /etc/haproxy/haproxy.cfg || return 1
 chmod +x /etc/systemd/system/runn.service
 rm -rf /etc/systemd/system/xray.service.d
 cat >/etc/systemd/system/xray.service <<EOF
@@ -405,13 +487,31 @@ LimitNPROC=65535
 [Install]
 WantedBy=multi-user.target
 EOF
-print_success "Konfigurasi Packet"
+return 0
+}
+function install_proxy(){
+ domain=$(cat /etc/xray/domain) || return 1
+ valid_domain "$domain" || return 1
+clear
+curl -fsS --max-time 15 https://ipinfo.io/city >>/etc/xray/city || install_result "Info lokasi" PERINGATAN "Tidak tersedia"
+local org
+if org=$(curl -fsS --max-time 15 https://ipinfo.io/org); then printf "%s\n" "$org" | cut -d " " -f 2-10 >>/etc/xray/isp; else install_result "Info ISP" PERINGATAN "Tidak tersedia"; fi
+print_install "Memasang Konfigurasi Packet"
+repo_get Cfg/haproxy.cfg /etc/haproxy/haproxy.cfg || return 1
+repo_get Cfg/xray.conf /etc/nginx/conf.d/xray.conf || return 1
+sed -i "s/xxx/${domain}/g" /etc/haproxy/haproxy.cfg
+sed -i "s/xxx/${domain}/g" /etc/nginx/conf.d/xray.conf
+repo_get Cfg/nginx.conf /etc/nginx/nginx.conf || return 1
+test -s /etc/xray/xray.crt && test -s /etc/xray/xray.key || { echo "SSL belum tersedia" >&2; return 1; }
+(umask 077; cat /etc/xray/xray.crt /etc/xray/xray.key > /etc/haproxy/hap.pem.new) && chmod 600 /etc/haproxy/hap.pem.new && mv -f /etc/haproxy/hap.pem.new /etc/haproxy/hap.pem || return 1
+nginx -t && haproxy -c -f /etc/haproxy/haproxy.cfg || return 1
 }
 function ssh(){
 clear
 print_install "Memasang Password SSH"
-wget -O /etc/pam.d/common-password "${REPO}Fls/password"
-chmod +x /etc/pam.d/common-password
+local pamtmp; pamtmp=$(mktemp) || return 1
+if ! repo_get Fls/password "$pamtmp" || ! install -m 644 "$pamtmp" /etc/pam.d/common-password; then rm -f "$pamtmp"; return 1; fi
+rm -f "$pamtmp"
 DEBIAN_FRONTEND=noninteractive dpkg-reconfigure keyboard-configuration
 debconf-set-selections <<<"keyboard-configuration keyboard-configuration/altgr select The default for the keyboard layout"
 debconf-set-selections <<<"keyboard-configuration keyboard-configuration/compose select No compose key"
@@ -533,12 +633,8 @@ print_install "Memasang Backup Server"
 apt install rclone -y
 printf "q\n" | rclone config
 wget -O /root/.config/rclone/rclone.conf "${REPO}Cfg/rclone.conf"
-cd /bin
-git clone https://github.com/magnific0/wondershaper.git
-cd wondershaper
-make install
+(cd /bin && git clone https://github.com/magnific0/wondershaper.git && cd wondershaper && make install)
 cd
-rm -rf wondershaper
 echo > /home/files
 apt install msmtp-mta ca-certificates bsd-mailx -y
 cat<<EOF>>/etc/msmtprc
@@ -556,11 +652,14 @@ password jokerman77
 logfile ~/.msmtp.log
 EOF
 chown -R www-data:www-data /etc/msmtprc
-repo_get Fls/ipserver /etc/ipserver && bash /etc/ipserver || return 1
 print_success "Backup Server"
 }
 clear
+install_firewall_rules() {
+    repo_get Fls/ipserver /etc/ipserver && bash /etc/ipserver
+}
 function ins_swab(){
+local rc=0
 clear
 print_install "Memeriksa Swap"
 # Do not format an existing file or write fstab for an inactive swap.
@@ -574,18 +673,19 @@ else
            chmod 0600 /swapfile && mkswap /swapfile >/dev/null 2>&1 && swapon /swapfile >/dev/null 2>&1; then
             if printf '/swapfile swap swap defaults 0 0\n' >>/etc/fstab; then
                 echo "Swap 1 GiB aktif."
-            else echo "Swap aktif tetapi fstab gagal disimpan; periksa sebelum reboot." >&2; fi
+            else echo "Swap aktif tetapi fstab gagal disimpan; periksa sebelum reboot." >&2; rc=1; fi
         else
             rm -f /swapfile
-            echo "Swap 1 GiB tidak dapat diaktifkan; instalasi inti dilanjutkan." >&2
+            echo "Swap 1 GiB tidak dapat diaktifkan; instalasi inti dilanjutkan." >&2; rc=1
         fi
-    else echo "Tidak dapat membuat swapfile; dilewati." >&2; fi
+    else echo "Tidak dapat membuat swapfile; dilewati." >&2; rc=1; fi
 fi
 # chrony has already been enabled; avoid starting a second chronyd.
 chronyc tracking -v || :
 local tmp; tmp=$(mktemp) || return 1
-if ! repo_get Fls/bbr.sh "$tmp" || ! bash "$tmp"; then echo "Tuning BBR belum berhasil; periksa kernel." >&2; fi
+if ! repo_get Fls/bbr.sh "$tmp" || ! bash "$tmp"; then echo "Tuning BBR belum berhasil; periksa kernel." >&2; rc=1; fi
 rm -f "$tmp"
+return "$rc"
 }
 function ins_Fail2ban(){
 clear
@@ -612,6 +712,13 @@ refresh_geo() {
     [[ -s "$target" ]] || { echo "Geo data $file tidak tersedia." >&2; return 1; }
     echo "Unduhan $file gagal; file sebelumnya dipertahankan." >&2
 }
+function install_geo(){
+local rc=0
+install -d -m 755 /usr/local/share/xray || return 1
+refresh_geo geosite.dat /usr/local/share/xray || rc=1
+refresh_geo geoip.dat /usr/local/share/xray || rc=1
+return "$rc"
+}
 function ins_epro(){
 clear
 print_install "Menginstall ePro WebSocket Proxy"
@@ -624,10 +731,6 @@ chmod 644 /usr/bin/tun.conf
 systemctl daemon-reload || return 1
 systemctl enable --now ws || return 1
 systemctl restart ws || return 1
-install -d -m 755 /usr/local/share/xray || return 1
-refresh_geo geosite.dat /usr/local/share/xray || return 1
-refresh_geo geoip.dat /usr/local/share/xray || return 1
-/usr/local/bin/xray run -test -config /etc/xray/config.json || return 1
 wget -O /usr/sbin/ftvpn "${REPO}Fls/ftvpn" >/dev/null 2>&1
 chmod +x /usr/sbin/ftvpn
 iptables -A FORWARD -m string --string "get_peers" --algo bm -j DROP
@@ -651,25 +754,15 @@ apt autoclean -y >/dev/null 2>&1
 print_success "ePro WebSocket Proxy"
 
 }
-function ins_restart(){
-clear
-print_install "Restarting  All Packet"
-systemctl daemon-reload || return 1
-nginx -t || return 1
-/usr/sbin/sshd -t || return 1
-for unit in nginx ssh dropbear fail2ban vnstat haproxy cron; do
-    systemctl restart "$unit.service" || return 1
-done
-for unit in nginx xray rc-local dropbear cron haproxy netfilter-persistent ws fail2ban; do
-    systemctl enable --now "$unit.service" || return 1
-done
-history -c
-echo "unset HISTFILE" >> /etc/profile
-cd
-rm -f /root/openvpn
-rm -f /root/key.pem
-rm -f /root/cert.pem
-print_success "All Packet"
+start_unit() {
+    local unit=$1
+    case "$unit" in
+      nginx) nginx -t || return 1;;
+      haproxy) haproxy -c -f /etc/haproxy/haproxy.cfg || return 1;;
+      ssh) /usr/sbin/sshd -t || return 1;;
+      xray) /usr/local/bin/xray run -test -config /etc/xray/config.json || return 1;;
+    esac
+    systemctl enable "$unit.service" && systemctl restart "$unit.service" && systemctl is-active --quiet "$unit.service"
 }
 check_menu_archive() {
     python3 - "$1" <<'PYARCHIVE'
@@ -779,15 +872,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
 0 2 * * * root /usr/local/sbin/xp
 END
 chmod 644 /root/.profile
-cat >/etc/cron.d/daily_reboot <<-END
-SHELL=/bin/sh
-PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
-0 3 * * * root /sbin/reboot
-END
 systemctl restart cron.service || return 1
-cat >/home/daily_reboot <<-END
-5
-END
 cat >/etc/systemd/system/rc-local.service <<EOF
 [Unit]
 Description=/etc/rc.local
@@ -810,57 +895,18 @@ systemctl restart netfilter-persistent
 exit 0
 EOF
 chmod +x /etc/rc.local
-AUTOREB=$(cat /home/daily_reboot)
-SETT=11
-if [ $AUTOREB -gt $SETT ]; then
-TIME_DATE="PM"
-else
-TIME_DATE="AM"
-fi
 print_success "Menu Packet"
 }
-function enable_services(){
-clear
-print_install "Enable Service"
-systemctl daemon-reload || return 1
-for unit in netfilter-persistent rc-local cron; do
-    systemctl enable --now "$unit.service" || return 1
-done
-for unit in nginx xray cron haproxy; do
-    systemctl restart "$unit.service" && systemctl is-active --quiet "$unit.service" || return 1
-done
-/usr/local/sbin/autoscript-check-os --core || return 1
-print_success "Enable Service"
+schedule_reboot() {
+cat >/etc/cron.d/daily_reboot <<-END
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+0 3 * * * root /sbin/reboot
+END
+printf "5\n" >/home/daily_reboot
 }
-function instal(){
-clear
-first_setup || { print_error "first_setup gagal; instalasi dihentikan"; exit 1; }
-make_folder_xray || { print_error "Direktori akun gagal"; exit 1; }
-pasang_domain || { print_error "Pemilihan domain gagal"; exit 1; }
-nginx_install || { print_error "nginx_install gagal; instalasi dihentikan"; exit 1; }
-base_package || { print_error "base_package gagal; instalasi dihentikan"; exit 1; }
-if declare -F password_default >/dev/null 2>&1; then
-  password_default
-fi
-pasang_ssl || { print_error "SSL gagal; instalasi dihentikan"; exit 1; }
-install_xray || { print_error "Konfigurasi SSL/Proxy gagal; instalasi dihentikan"; exit 1; }
-ssh
-ins_SSHD || { print_error "ins_SSHD gagal; instalasi dihentikan"; exit 1; }
-ins_dropbear || { print_error "ins_dropbear gagal; instalasi dihentikan"; exit 1; }
-ins_vnstat || { print_error "ins_vnstat gagal; instalasi dihentikan"; exit 1; }
-ins_backup
-ins_swab
-ins_Fail2ban || { print_error "ins_Fail2ban gagal; instalasi dihentikan"; exit 1; }
-ins_epro || { print_error "ins_epro gagal; instalasi dihentikan"; exit 1; }
-ins_restart || { print_error "ins_restart gagal; instalasi dihentikan"; exit 1; }
-menu || { print_error "Menu optional gagal dipasang"; exit 1; }
-core_limit || { print_error "Core limit gagal"; exit 1; }
-profile || { print_error "Konfigurasi cron gagal"; exit 1; }
-/usr/local/sbin/xray-log-maintenance || { print_error "Rotasi log Xray gagal"; exit 1; }
-enable_services || { print_error "Service inti belum sehat; cek autoscript-check-os"; exit 1; }
-restart_system
-}
-instal
+
+tune_sysctl() {
 NEW_FILE_MAX=65535
 NF_CONNTRACK_MAX="net.netfilter.nf_conntrack_max=262144"
 NF_CONNTRACK_TIMEOUT="net.netfilter.nf_conntrack_tcp_timeout_time_wait=30"
@@ -880,35 +926,72 @@ if ! grep -q "^net.netfilter.nf_conntrack_tcp_timeout_time_wait" "$SYSCTL_CONF";
     echo "$NF_CONNTRACK_TIMEOUT" >> "$SYSCTL_CONF" 2>/dev/null
 fi
 sysctl -p >/dev/null 2>&1
-echo ""
-history -c
-rm -rf /root/menu
-# rm -rf /root/*.zip  # keep user files / local release
-# rm -rf /root/*.sh  # keep user files / local release
-# rm -rf /root/LICENSE  # keep user files / local release
-# rm -rf /root/README.md  # keep user files / local release
-rm -rf /root/domain
-secs_to_human "$(($(date +%s) - ${start}))"
-hostnamectl set-hostname $username
-LOCAL_IP="127.0.1.1"
-if ! grep -q "$username" /etc/hosts; then
-    echo "$LOCAL_IP    $username" >> /etc/hosts
-fi
-clear
-echo -e ""
-echo -e ""
-echo -e "\033[96m==========================\033[0m"
-echo -e "\033[92m      INSTALL SUCCES      \033[0m"
-echo -e "\033[96m==========================\033[0m"
-echo -e ""
-sleep 2
-clear
-echo -e "\033[93;1m Wait inn 4 sec...\033[0m"
-sleep 4
-clear
-echo ""
-echo ""
-echo ""
-read -p "Press [ Enter ]  TO REBOOT"
-clear
-reboot
+
+}
+
+set_server_hostname() {
+    [[ -n "$username" && "$username" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || return 1
+    hostnamectl set-hostname "$username" || return 1
+    if ! grep -Fq -- "$username" /etc/hosts; then
+        printf '127.0.1.1    %s\n' "$username" >> /etc/hosts || return 1
+    fi
+}
+
+function instal(){
+    run_step "Direktori dasar Xray" prepare_xray_dirs
+    run_step "Setup awal" first_setup
+    run_step "Direktori akun" make_folder_xray
+    run_after "Domain" "Direktori dasar Xray" pasang_domain
+    run_step "Nginx paket" nginx_install
+    run_step "Paket utama" base_package
+    if declare -F password_default >/dev/null 2>&1; then
+        run_step "Password default" password_default
+    fi
+    run_after "SSL" Domain pasang_ssl
+    run_after "Xray core" "Direktori dasar Xray" install_xray
+    run_after "Konfigurasi proxy" SSL install_proxy
+    run_step "SSH konfigurasi dasar" ssh
+    run_step "OpenSSH" ins_SSHD
+    run_step "Dropbear" ins_dropbear
+    run_step "Vnstat" ins_vnstat
+    run_step "Backup server" ins_backup
+    run_after "Aturan firewall" "OpenSSH" install_firewall_rules
+    run_step "Swap dan BBR" ins_swab
+    run_step "Fail2ban" ins_Fail2ban
+    run_step "GeoIP dan GeoSite" install_geo
+    run_step "WebSocket" ins_epro
+    run_step "Menu autoscript" menu
+    run_after "Cron dan profil" "Menu autoscript" profile
+    run_step "Reload systemd" systemctl daemon-reload
+    run_after "Service Xray" "Xray core" start_unit xray
+    run_after "Service Nginx" "Konfigurasi proxy" start_unit nginx
+    run_after "Service HAProxy" "Konfigurasi proxy" start_unit haproxy
+    run_step "Service cron" start_unit cron
+    run_after "Service firewall" "Aturan firewall" start_unit netfilter-persistent
+    run_after "Service rc-local" "Service firewall" start_unit rc-local
+    if [[ ${INSTALL_STATUS["Menu autoscript"]} == OK ]]; then
+        run_after "Limit kuota inti" "Service Xray" core_limit
+        run_after "Rotasi log Xray" "Xray core" /usr/local/sbin/xray-log-maintenance
+        run_step "Pemeriksaan akhir service" /usr/local/sbin/autoscript-check-os --core
+    else
+        install_result "Limit kuota inti" DILEWATI "Menu belum tersedia"
+        install_result "Rotasi log Xray" DILEWATI "Menu belum tersedia"
+        install_result "Pemeriksaan akhir service" DILEWATI "Menu belum tersedia"
+    fi
+    run_step "Tuning sysctl" tune_sysctl
+    run_step "Hostname VPS" set_server_hostname
+    if (( ! INSTALL_FAILED && ! INSTALL_SKIPPED )); then
+        run_step "Jadwal reboot bawaan" schedule_reboot
+    else
+        install_result "Jadwal reboot bawaan" DILEWATI "Instalasi belum lengkap"
+    fi
+    # Install notification mechanism unchanged; only report success if all stages succeeded.
+    if (( ! INSTALL_FAILED && ! INSTALL_SKIPPED )); then
+        if restart_system; then install_result "Notifikasi instalasi" OK; else install_result "Notifikasi instalasi" PERINGATAN "Pengiriman gagal"; fi
+    fi
+    INSTALL_FINISHED=1
+    if (( INSTALL_FAILED || INSTALL_SKIPPED )); then return 1; fi
+    return 0
+}
+instal
+exit $?

@@ -1,5 +1,5 @@
 ### INSTALL SCRIPT 
-<pre><code>apt update -y && apt install -y wget curl jq at screen && wget -q https://raw.githubusercontent.com/Dekdoo12/autoscript/main/v5.sh && chmod +x v5.sh && screen -S install ./v5.sh
+<pre><code>apt update -y; apt install -y wget curl jq at screen; wget -O v5.sh https://raw.githubusercontent.com/Dekdoo12/autoscript/main/v5.sh && chmod +x v5.sh && { if command -v screen >/dev/null; then screen -S install bash ./v5.sh; else bash ./v5.sh; fi; }
 </code></pre>
 
 ### PERINTAH UPDATE 

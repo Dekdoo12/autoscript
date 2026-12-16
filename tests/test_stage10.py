@@ -101,7 +101,7 @@ rollback || exit 1
             self.assertEqual([a.args[1] for a in ev.call_args_list],['health-recovery-ok'])
     def test_release_integration_and_catalog(self):
         self.assertIn('validate_menu_syntax "$tmp/menu"',INSTALL)
-        self.assertIn('pasang_domain ||',INSTALL)
+        self.assertIn('run_after "Domain" "Direktori dasar Xray" pasang_domain',INSTALL)
         self.assertIn('health-monitor tick',inner('auto-unlock').decode())
         for name in ('openvpn','noobzvpn','slowdns','udp-custom','udp-mini','shadowsocks','api'):
             self.assertEqual((ROOT/'Optional'/(name+'.sh')).read_bytes(),inner('optional-lib/'+name+'.sh'))
