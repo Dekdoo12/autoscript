@@ -7,7 +7,24 @@ NG=/etc/nginx/conf.d/xray.conf
 REPO=${AUTOSCRIPT_REPO:-$(cat "$BASE/repo" 2>/dev/null)}
 REPO=${REPO:-https://raw.githubusercontent.com/Dekdoo12/autoscript/main}; REPO=${REPO%/}
 LOCAL=$(cat "$BASE/source" 2>/dev/null)
-asset() { local rel=$1 dest=$2 tmp; tmp=$(mktemp) || return 1; if [[ -n $LOCAL && -f $LOCAL/$rel ]]; then cp "$LOCAL/$rel" "$tmp"; else curl -fLsS --retry 2 --connect-timeout 15 "$REPO/$rel" -o "$tmp"; fi && [[ -s $tmp ]] && install -m "${3:-644}" "$tmp" "$dest"; local r=$?; rm -f "$tmp"; return "$r"; }
+asset() { local rel=$1 dest=$2 tmp; tmp=$(mktemp) || return 1; if [[ -n $LOCAL && -f $LOCAL/$rel ]]; then cp "$LOCAL/$rel" "$tmp"; else curl -fLsS --retry 2 --connect-timeout 15 --max-time 120 "$REPO/$rel" -o "$tmp"; fi && [[ -s $tmp ]] && install -m "${3:-644}" "$tmp" "$dest"; local r=$?; rm -f "$tmp"; return "$r"; }
+# Check ELF architecture before executing downloaded binaries; no ldd/execution.
+optional_binary() {
+    python3 - "$1" <<'PYELF'
+import sys, struct
+try:
+    with open(sys.argv[1], "rb") as f:
+        head=f.read(64)
+    valid=(len(head)==64 and head[:6]==b'\x7fELF\x02\x01' and
+           struct.unpack_from('<H',head,18)[0]==62 and
+           struct.unpack_from('<H',head,16)[0] in (2,3))
+except OSError:
+    valid=False
+if not valid:
+    print("Binary tidak sesuai ELF Linux x86_64: "+sys.argv[1],file=sys.stderr)
+    sys.exit(1)
+PYELF
+}
 units() { case $1 in
  openvpn) printf '%s\n' openvpn-server@server-tcp.service openvpn-server@server-udp.service;;
  noobzvpn) echo noobzvpns.service;; slowdns) echo slowdns.service;; udp-custom) echo udp-custom.service;;

@@ -1,11 +1,14 @@
 #!/bin/bash
 install_openvpn() {
  local d=/etc/openvpn/server domain plugin proto port subnet serverproto clientproto
+ [[ -c /dev/net/tun ]] || { echo "TUN tidak tersedia. Aktifkan TUN di panel VPS sebelum instal OpenVPN."; return 1; }
  apt-get install -y openvpn || return
  mkdir -p "$d" || return
  # Generate a VPS-specific PKI instead of distributing the private keys in legacy vpn.zip.
  (cd "$d" && umask 077 && openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=Autoscript-VPN-CA -keyout ca.key -out ca.crt && openssl req -newkey rsa:2048 -nodes -subj /CN=Autoscript-VPN-Server -keyout server.key -out server.csr && printf 'extendedKeyUsage=serverAuth\nkeyUsage=digitalSignature,keyEncipherment\n' >server.ext && openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 825 -extfile server.ext -out server.crt && rm -f server.csr server.ext) || return
- plugin=$(find /usr/lib -name openvpn-plugin-auth-pam.so -type f -print -quit); [[ -n $plugin ]] || return 1
+ plugin=$(dpkg -L openvpn 2>/dev/null | grep -m1 "/openvpn-plugin-auth-pam.so$");
+ [[ -f $plugin ]] || plugin=$(find /usr/lib -name openvpn-plugin-auth-pam.so -type f -print -quit);
+ [[ -f $plugin ]] || { echo "Plugin OpenVPN PAM tidak ditemukan."; return 1; }
  domain=$(cat /etc/xray/domain); [[ $domain =~ ^[A-Za-z0-9.-]+$ ]] || return 1
  for proto in tcp udp; do
    if [[ $proto == tcp ]]; then port=1194; subnet=10.6.0.0; serverproto=tcp-server; clientproto=tcp-client; else port=2200; subnet=10.7.0.0; serverproto=udp; clientproto=udp; fi

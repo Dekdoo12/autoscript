@@ -3,6 +3,12 @@ import contextlib, datetime, importlib.machinery, importlib.util, json, pathlib,
 from unittest import mock
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 T=tempfile.TemporaryDirectory()
+# Load the shared helper from the same release archive; isolate its storage per fixture.
+import sys
+with zipfile.ZipFile(ROOT/'Cdy/menu.zip') as _z:
+    (pathlib.Path(T.name)/'autoscript_unlock.py').write_bytes(_z.read('menu/autoscript_unlock.py',pwd=b'HeyHeyMauDecryptYaAwokawok'))
+sys.path.insert(0,T.name)
+import autoscript_unlock
 def module(name):
     p=pathlib.Path(T.name)/name
     with zipfile.ZipFile(ROOT/'Cdy/menu.zip') as z:
@@ -48,6 +54,7 @@ class XrayTest(unittest.TestCase):
         with self.assertRaises(x.Failure): x.plan('lock','vmess','../alice',cfg,None,{})
         with self.assertRaises(x.Failure): x.parse_config(cfg.replace('### alice','#! alice',1))
     def set_paths(self,tmp):
+        patch=mock.patch.object(autoscript_unlock,"ROOT",tmp/"unlock"); patch.start(); self.addCleanup(patch.stop)
         for n,p in [('CONF',tmp/'config.json'),('DB',tmp/'db'),('STATE',tmp/'state'),('RUNTIME',tmp/'run'),('QUOTAS',tmp/'quota'),('USAGES',tmp/'usage')]:
             patch=mock.patch.object(x,n,p); patch.start(); self.addCleanup(patch.stop)
     def test_success_and_rollback(self):
@@ -79,8 +86,8 @@ class XrayTest(unittest.TestCase):
             with mock.patch.object(x,'verify_config',return_value=True),mock.patch.object(x,'active',return_value=True),mock.patch.object(x,'restart',return_value=True),mock.patch.object(x,'notify') as note:
                 self.assertEqual(x.change('lock','vless','alice','quota',(120,100)),0)
                 note.assert_called_once_with('xray-quota-lock','vless','alice','quota',(120,100))
-                self.assertFalse((x.USAGES/'vless'/'alice').exists())
-                self.assertEqual((x.QUOTAS/'vless'/'alice').read_text(),'')
+                self.assertEqual((x.USAGES/'vless'/'alice').read_text(),'120')
+                self.assertEqual((x.QUOTAS/'vless'/'alice').read_text(),'100')
     def test_ip_overlap_not_switch(self):
         now=datetime.datetime(2026,12,16,12,0,0).timestamp()
         def line(seconds,ip,user='alice'):

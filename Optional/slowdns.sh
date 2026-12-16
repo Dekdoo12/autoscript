@@ -4,7 +4,7 @@ install_slowdns() {
  domain=$(cat /etc/xray/domain); read -rp "Domain NS SlowDNS [ns-$domain]: " ns || return; ns=${ns:-ns-$domain}
  [[ $ns =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ ]] || { echo 'Domain NS tidak valid'; return 1; }
  mkdir -p /etc/slowdns; chmod 700 /etc/slowdns
- asset Fls/dnstt-server /etc/slowdns/dnstt-server 755 || return
+ asset Fls/dnstt-server /etc/slowdns/dnstt-server 755 && optional_binary /etc/slowdns/dnstt-server || return
  /etc/slowdns/dnstt-server -gen-key -privkey-file /etc/slowdns/server.key -pubkey-file /etc/slowdns/server.pub || return
  printf 'SLOWDNS_DOMAIN=%s\nSLOWDNS_UPSTREAM_ADDR=127.0.0.1:22\n' "$ns" >/etc/slowdns/slowdns.env
  printf '%s\n' "$ns" >/etc/xray/dns

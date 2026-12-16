@@ -44,6 +44,9 @@ def split_nginx(s):
     for a,b,_,_ in reversed(blocks): s=s[:a]+s[b:]
     return s,parts
 def add_nginx(s,parts):
+    # Match the core proxy's source variable, including older saved SS locations.
+    header='$autoscript_source_ip' if '# AUTOSCRIPT TRUSTED SOURCE V1' in s else '$http_x_forwarded_for'
+    parts={k:v.replace('$http_x_forwarded_for',header).replace('$autoscript_source_ip',header) for k,v in parts.items()}
     if nginx_blocks(s): raise ValueError('location Shadowsocks sudah ada')
     for k, anchor in [('ws',r'(?m)^\s*location\s+~\s+/\s*\{'),('grpc',r'(?m)^\s*location\s+~\s+/trojan-grpc\s*\{')]:
         m=re.search(anchor,s)

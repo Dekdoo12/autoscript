@@ -167,7 +167,7 @@ class CompatibilityTests(unittest.TestCase):
             notify.assert_called_once()
             self.assertEqual(notify.call_args.args[0],['/usr/local/sbin/ssh-monitor','autokill','alice','2','1','1'])
         with mock.patch.object(s,'scan',return_value=([row1,row2],True,True)), mock.patch.object(s,'managed',return_value=True), mock.patch.object(s,'boot_time',return_value=1), mock.patch.object(s.sys,'argv',['ssh-sessions','disconnect','1']), mock.patch.object(s,'process',side_effect=[info,info,info]), mock.patch.object(s.os,'pidfd_open',return_value=100,create=True), mock.patch.object(s.signal,'pidfd_send_signal',create=True), mock.patch.object(s.os,'close'), mock.patch.object(s.os,'kill'), mock.patch.object(s.time,'sleep'), mock.patch.object(s.subprocess,'run') as notify, contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(s.main(),0)
+            self.assertEqual(s.main(),2)
             notify.assert_not_called()
 
 if __name__=='__main__':

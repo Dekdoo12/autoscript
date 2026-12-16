@@ -1,48 +1,6 @@
 #!/bin/bash
-  while true; do
-  sleep 5
-  mapfile -t data < <(/usr/local/sbin/xray-account quota-users vmess)
-  if [[ ! -e /etc/limit/vmess ]]; then
-  mkdir -p /etc/limit/vmess
-  fi
-  for user in "${data[@]}"
-  do
-        downlink=$(timeout 5 xray api stats --server=127.0.0.1:10000 -name "user>>>${user}>>>traffic>>>downlink" | grep -w "value" | awk '{print $2}' | cut -d '"' -f2);
-        downlink=${downlink//[^0-9]/}; downlink=${downlink:-0}
-        [[ ! -e /etc/limit/vmess/${user} ]] && echo "0" > /etc/limit/vmess/${user}
-        if [ -e /etc/limit/vmess/${user} ]; then
-        plus2=$(cat /etc/limit/vmess/${user});
-        if [[ ${plus2} -gt 0 ]]; then
-        plus3=$(( ${downlink} + ${plus2} ));
-        echo "${plus3}" > /etc/limit/vmess/"${user}"
-        timeout 5 xray api stats --server=127.0.0.1:10000 -name "user>>>${user}>>>traffic>>>downlink" -reset > /dev/null 2>&1
-        else
-        echo "${downlink}" > /etc/limit/vmess/"${user}"
-        timeout 5 xray api stats --server=127.0.0.1:10000 -name "user>>>${user}>>>traffic>>>downlink" -reset > /dev/null 2>&1
-        fi
-        fi
-done
-# Check ur Account
-for user in "${data[@]}"
-  do
-    if [ -e /etc/vmess/${user} ]; then
-      checkLimit=$(cat /etc/vmess/${user});
-      if [[ ${checkLimit} -gt 1 ]]; then
-      if [ -e /etc/limit/vmess/${user} ]; then
-      Usage=$(cat /etc/limit/vmess/${user});
-      if [[ ${Usage} -gt ${checkLimit} ]]; then
-        /usr/local/sbin/xray-account lock vmess "$user" quota "$Usage" "$checkLimit"
-      else
-      echo ""
-      fi
-      else
-      echo ""
-      fi
-      else
-      echo ""
-      fi
-      else
-      echo ""
-    fi
-  done
+# Core quota: use exact account identity and a durable non-reset Xray counters.
+while true; do
+    sleep 5
+    /usr/local/sbin/xray-account quota-check vmess
 done

@@ -7,7 +7,7 @@ case "$1" in
 esac
 if [[ "$2" == "--loop" ]]; then
     while true; do
-        /usr/local/sbin/xray-account ip-check "$proto"
+        /usr/local/sbin/xray-account ip-check-enabled
         sleep 15
     done
 else

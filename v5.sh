@@ -2,17 +2,33 @@
 export DEBIAN_FRONTEND=noninteractive
 if [[ $EUID -ne 0 ]]; then echo "Jalankan sebagai root."; exit 1; fi
 if [[ $(uname -m) != x86_64 ]]; then echo "Arsitektur yang didukung: x86_64."; exit 1; fi
+[[ -r /etc/os-release ]] || { echo "Identitas OS tidak tersedia."; exit 1; }
 . /etc/os-release
-case "$ID:$VERSION_ID" in
-    ubuntu:20.04|ubuntu:22.04|ubuntu:24.04|debian:12) ;;
-    *) echo "Peringatan: $PRETTY_NAME belum menjadi target pengujian kompatibilitas." ;;
+case "$ID:${VERSION_ID:-}" in
+    ubuntu:20.04|ubuntu:22.04|ubuntu:24.04|debian:11|debian:12|debian:13) ;;
+    ubuntu:*|debian:*) echo "Peringatan: $PRETTY_NAME di luar target kompatibilitas." ;;
+    *) echo "Hanya Debian dan Ubuntu didukung."; exit 1 ;;
 esac
-echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6
+# Check systemd before touching packages, firewall or accounts. Degraded is allowed.
+command -v systemctl >/dev/null && timeout 8 systemctl show -p Version --value >/dev/null 2>&1 || { echo "systemd tidak dapat diakses. Gunakan VPS dengan systemd aktif."; exit 1; }
+if [[ $(systemd-detect-virt 2>/dev/null) == openvz ]]; then echo "OpenVZ tidak didukung."; exit 1; fi
+command -v flock >/dev/null || { echo "util-linux/flock diperlukan."; exit 1; }
+mkdir -p /run/lock || exit 1
+# Refuse destructive reinstall before changing any system settings or packages.
+exec 9>/run/lock/autoscript-install.lock
+flock -n 9 || { echo "Instalasi lain sedang berjalan."; exit 1; }
+for existing in /etc/autoscript-optional/repo /etc/xray/config.json /etc/xray/.lock.db /etc/ssh/.ssh.db /etc/vmess/.vmess.db /etc/vless/.vless.db /etc/trojan/.trojan.db /etc/bot/.bot.db /usr/local/sbin/optional-features; do
+    if [[ -e "$existing" || -L "$existing" ]]; then
+        echo "Instalasi lama terdeteksi ($existing). Data tidak diubah. Gunakan UPDATE SCRIPT di README.md." >&2
+        exit 1
+    fi
+done
+[[ ! -w /proc/sys/net/ipv6/conf/all/disable_ipv6 ]] || echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6
 # Bootstrap package manager and basic dependencies
 dpkg --configure -a || exit 1
 apt-get -f install -y || exit 1
 apt-get update || exit 1
-apt-get install -y ca-certificates wget curl jq at screen ruby python3 || exit 1
+apt-get install -y ca-certificates wget curl jq at screen ruby python3 util-linux iproute2 procps unzip || exit 1
 update-ca-certificates
 # Optional cosmetic package; installer must continue if unavailable
 apt-get install -y wondershaper lolcat >/dev/null 2>&1 || true
@@ -119,7 +135,7 @@ clear
 REPO="${AUTOSCRIPT_REPO:-https://raw.githubusercontent.com/Dekdoo12/autoscript/main}/"
 REPO="${REPO%/}/"
 V5_SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-repo_get() { if [[ -f "$V5_SOURCE/$1" ]]; then cp -- "$V5_SOURCE/$1" "$2"; else wget -q -O "$2" "${REPO}$1"; fi; }
+repo_get() { if [[ -f "$V5_SOURCE/$1" ]]; then cp -- "$V5_SOURCE/$1" "$2"; else wget --timeout=25 --tries=3 -q -O "$2" "${REPO}$1"; fi; }
 V5_LOCAL_MENU="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/Cdy/menu.zip"
 start=$(date +%s)
 secs_to_human() {
@@ -161,6 +177,8 @@ chown www-data.www-data /var/log/xray
 chmod +x /var/log/xray
 touch /var/log/xray/access.log
 touch /var/log/xray/error.log
+chown www-data:www-data /var/log/xray/access.log /var/log/xray/error.log || exit 1
+chmod 640 /var/log/xray/access.log /var/log/xray/error.log || exit 1
 mkdir -p /var/lib/kyt >/dev/null 2>&1
 while IFS=":" read -r a b; do
 case $a in
@@ -179,59 +197,45 @@ export Kernel=$( uname -r )
 export Arch=$( uname -m )
 export IP=$( curl -sS ipv4.icanhazip.com )
 function first_setup(){
-timedatectl set-timezone Asia/Jakarta
-echo iptables-persistent iptables-persistent/autosave_v4 boolean true | debconf-set-selections
-echo iptables-persistent iptables-persistent/autosave_v6 boolean true | debconf-set-selections
-print_success "Directory Xray"
-if [[ $(cat /etc/os-release | grep -w ID | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/ID//g') == "ubuntu" ]]; then
-echo "Setup Dependencies $(cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g')"
+timedatectl set-timezone Asia/Jakarta || return 1
+echo "Setup Dependencies $PRETTY_NAME"
 apt-get update || return 1
-apt-get install -y --no-install-recommends software-properties-common || return 1
-apt-get -y install haproxy
-elif [[ $(cat /etc/os-release | grep -w ID | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/ID//g') == "debian" ]]; then
-echo "Setup Dependencies For OS Is $(cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g')"
-apt-get update || return 1
-apt-get -y install haproxy
-else
-echo -e " Your OS Is Not Supported ($(cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g') )"
-exit 1
-fi
+apt-get -y install haproxy || return 1
 }
 clear
 function nginx_install() {
-if [[ $(cat /etc/os-release | grep -w ID | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/ID//g') == "ubuntu" ]]; then
-print_install "Setup nginx For OS Is $(cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g')"
-apt-get install nginx -y
-elif [[ $(cat /etc/os-release | grep -w ID | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/ID//g') == "debian" ]]; then
-print_success "Setup nginx For OS Is $(cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g')"
-apt -y install nginx
-else
-echo -e " Your OS Is Not Supported ( ${YELLOW}$(cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g')${FONT} )"
-fi
+print_install "Setup nginx For OS Is $PRETTY_NAME"
+apt-get install nginx -y || return 1
 }
 function base_package() {
 clear
 print_install "Menginstall Packet Yang Dibutuhkan"
-apt-get install -y at zip p7zip-full pwgen openssl socat cron bash-completion figlet || return 1
+apt-get install -y at zip unzip pwgen openssl socat cron bash-completion figlet || return 1
 # Do not perform an unsolicited full distro upgrade during script installation.
 # autoremove intentionally skipped during installation to avoid removing required packages
 apt-get install -y debconf-utils util-linux bsdextrautils || apt-get install -y debconf-utils util-linux bsdmainutils || return 1
 apt-get remove --purge exim4 -y
 apt-get remove --purge ufw firewalld apache2 -y
-apt-get install -y --no-install-recommends software-properties-common
+apt-get install -y --no-install-recommends software-properties-common || echo "software-properties-common tidak tersedia; dilewati."
 echo iptables-persistent iptables-persistent/autosave_v4 boolean true | debconf-set-selections
 echo iptables-persistent iptables-persistent/autosave_v6 boolean true | debconf-set-selections
+apt-get install -y rsyslog python3-systemd || return 1
+# Fresh install: use native journal backend when available, without replacing custom jail files.
+if systemctl is-active --quiet systemd-journald.service; then
+    install -d -m 755 /etc/fail2ban/jail.d || return 1
+    [[ -e /etc/fail2ban/jail.d/90-autoscript-ssh.local ]] || printf "[sshd]\nbackend = systemd\n" >/etc/fail2ban/jail.d/90-autoscript-ssh.local || return 1
+fi
 apt-get -y install \
   gawk iptables iptables-persistent netfilter-persistent figlet ruby libxml-parser-perl \
-  squid nmap screen curl jq bzip2 gzip coreutils rsyslog iftop htop zip unzip net-tools \
+  squid nmap screen curl jq bzip2 gzip coreutils rsyslog logrotate iftop htop zip unzip net-tools \
   sed gnupg bc apt-transport-https build-essential dirmngr libxml-parser-perl \
   lsof openssl fail2ban tmux socat cron bash-completion \
   xz-utils gnupg dnsutils lsb-release chrony libnss3-dev libnspr4-dev pkg-config libpam0g-dev \
   libcap-ng-dev libcap-ng-utils libselinux1-dev libcurl4-openssl-dev flex bison make \
-  libnss3-tools libevent-dev xl2tpd apt git p7zip-full libjpeg-dev \
+  libnss3-tools libevent-dev xl2tpd apt git libjpeg-dev \
   zlib1g-dev python3 python3-venv build-essential nodejs nginx php \
-  php-fpm php-cli php-mysql p7zip-full squid libcurl4-openssl-dev lsb-release python3-systemd openssh-server || return 1
-for pkg in neofetch speedtest-cli shc; do
+  php-fpm php-cli php-mysql squid libcurl4-openssl-dev lsb-release python3-systemd openssh-server || return 1
+for pkg in neofetch speedtest-cli shc p7zip-full; do
     apt-get install -y "$pkg" >/dev/null 2>&1 || echo "Paket tambahan $pkg tidak tersedia; dilewati."
 done
 apt purge -y apache2 stunnel4 stunnel
@@ -318,11 +322,6 @@ chmod 600 /etc/xray/xray.key || return 1
 print_success "SSL Certificate"
 }
 function make_folder_xray() {
-rm -rf /etc/vmess/.vmess.db
-rm -rf /etc/vless/.vless.db
-rm -rf /etc/trojan/.trojan.db
-rm -rf /etc/ssh/.ssh.db
-rm -rf /etc/bot/.bot.db
 mkdir -p /etc/bot
 mkdir -p /etc/xray
 mkdir -p /etc/vmess
@@ -356,17 +355,23 @@ echo "& plughin Account" >>/etc/ssh/.ssh.db
 }
 function install_xray() {
 clear
-print_install "Core Xray 1.8.24 Latest Version"
+print_install "Core Xray 1.8.24"
 domainSock_dir="/run/xray";! [ -d $domainSock_dir ] && mkdir  $domainSock_dir
 chown www-data.www-data $domainSock_dir
-latest_version="$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases | grep tag_name | sed -E 's/.*"v(.*)".*/\1/' | head -n 1)"
-bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install -u www-data --version 1.8.24
+local installer; installer=$(mktemp) || return 1
+if ! curl -fsSL --connect-timeout 15 --max-time 120 https://github.com/XTLS/Xray-install/raw/main/install-release.sh -o "$installer" ||
+   [[ ! -s "$installer" ]] || ! bash -n "$installer" ||
+   ! bash "$installer" install -u www-data --version 1.8.24; then
+    rm -f "$installer"; echo "Pemasangan Xray gagal." >&2; return 1
+fi
+rm -f "$installer"
+[[ -x /usr/local/bin/xray ]] && /usr/local/bin/xray version >/dev/null || return 1
 repo_get Cfg/config.json /etc/xray/config.json || return 1
 if grep -Eq '"protocol"[[:space:]]*:[[:space:]]*"shadowsocks"' /etc/xray/config.json; then echo "Repo lama: konfigurasi optional belum tersedia" >&2; return 1; fi
 wget -O /etc/systemd/system/runn.service "${REPO}Fls/runn.service" >/dev/null 2>&1
 domain=$(cat /etc/xray/domain)
 IPVS=$(cat /etc/xray/ipvps)
-print_success "Core Xray 1.8.24 Latest Version"
+print_success "Core Xray 1.8.24"
 clear
 curl -s ipinfo.io/city >>/etc/xray/city
 curl -s ipinfo.io/org | cut -d " " -f 2-10 >>/etc/xray/isp
@@ -447,7 +452,7 @@ END
 chmod +x /etc/rc.local
 systemctl enable rc-local
 systemctl start rc-local.service
-echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6
+[[ ! -w /proc/sys/net/ipv6/conf/all/disable_ipv6 ]] || echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6
 sed -i '$ i\echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6' /etc/rc.local
 ln -fs /usr/share/zoneinfo/Asia/Jakarta /etc/localtime
 sed -i 's/AcceptEnv/#AcceptEnv/g' /etc/ssh/sshd_config
@@ -466,6 +471,8 @@ backup=$(mktemp) || { rm -f "$tmp"; return 1; }
 cp -p /etc/ssh/sshd_config "$backup" || { rm -f "$tmp" "$backup"; return 1; }
 if ! repo_get Fls/sshd "$tmp"; then rm -f "$tmp" "$backup"; return 1; fi
 install -d -m 755 /run/sshd || return 1
+# The new config uses this banner; ensure it exists before validating.
+repo_get Bnr/issue.net /etc/banner.txt || { rm -f "$tmp" "$backup"; return 1; }
 if ! /usr/sbin/sshd -t -f "$tmp"; then
     echo "Konfigurasi SSH gagal divalidasi; konfigurasi lama dipertahankan."
     rm -f "$tmp" "$backup"; return 1
@@ -497,7 +504,7 @@ repo_get Cfg/dropbear.conf /etc/default/dropbear || return 1
 chmod 644 /etc/default/dropbear
 echo "KizaruVpn Server" > /etc/handeling
 echo "Yellow" >> /etc/handeling
-systemctl enable --now dropbear.service || return 1
+systemctl enable --now dropbear.service && systemctl restart dropbear.service && systemctl is-active --quiet dropbear.service || return 1
 print_success "Dropbear"
 }
 function ins_vnstat(){
@@ -554,26 +561,30 @@ print_success "Backup Server"
 clear
 function ins_swab(){
 clear
-print_install "Memasang Swap 1 G"
-gotop_latest="$(curl -s https://api.github.com/repos/xxxserxxx/gotop/releases | grep tag_name | sed -E 's/.*"v(.*)".*/\1/' | head -n 1)"
-gotop_link="https://github.com/xxxserxxx/gotop/releases/download/v$gotop_latest/gotop_v"$gotop_latest"_linux_amd64.deb"
-curl -sL "$gotop_link" -o /tmp/gotop.deb
-dpkg -i /tmp/gotop.deb >/dev/null 2>&1
-if ! swapon --show=NAME --noheadings 2>/dev/null | grep -qx '/swapfile'; then
-  if [ ! -f /swapfile ]; then
-    fallocate -l 1G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none
-  fi
-  chown root:root /swapfile
-  chmod 0600 /swapfile
-  mkswap /swapfile >/dev/null 2>&1
-  swapon /swapfile >/dev/null 2>&1 || true
+print_install "Memeriksa Swap"
+# Do not format an existing file or write fstab for an inactive swap.
+if [[ -n $(swapon --show=NAME --noheadings 2>/dev/null) ]]; then
+    echo "Swap aktif sudah tersedia; tidak membuat swap tambahan."
+elif [[ -e /swapfile || -L /swapfile ]] || grep -qE '^/swapfile[[:space:]]' /etc/fstab; then
+    echo "Swap lama terdeteksi namun tidak aktif; tidak diformat ulang."
+else
+    if (umask 077; set -o noclobber; : >/swapfile); then
+        if (fallocate -l 1G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none) &&
+           chmod 0600 /swapfile && mkswap /swapfile >/dev/null 2>&1 && swapon /swapfile >/dev/null 2>&1; then
+            if printf '/swapfile swap swap defaults 0 0\n' >>/etc/fstab; then
+                echo "Swap 1 GiB aktif."
+            else echo "Swap aktif tetapi fstab gagal disimpan; periksa sebelum reboot." >&2; fi
+        else
+            rm -f /swapfile
+            echo "Swap 1 GiB tidak dapat diaktifkan; instalasi inti dilanjutkan." >&2
+        fi
+    else echo "Tidak dapat membuat swapfile; dilewati." >&2; fi
 fi
-grep -qE '^/swapfile[[:space:]]' /etc/fstab || echo '/swapfile swap swap defaults 0 0' >> /etc/fstab
-chronyd -q 'server 0.id.pool.ntp.org iburst'
-chronyc sourcestats -v
-chronyc tracking -v
-wget ${REPO}Fls/bbr.sh &&  chmod +x bbr.sh && ./bbr.sh
-print_success "Swap 1 G"
+# chrony has already been enabled; avoid starting a second chronyd.
+chronyc tracking -v || :
+local tmp; tmp=$(mktemp) || return 1
+if ! repo_get Fls/bbr.sh "$tmp" || ! bash "$tmp"; then echo "Tuning BBR belum berhasil; periksa kernel." >&2; fi
+rm -f "$tmp"
 }
 function ins_Fail2ban(){
 clear
@@ -584,14 +595,16 @@ wget -O /etc/banner.txt "${REPO}Bnr/issue.net"
 local tmp; tmp=$(mktemp) || return 1
 if ! repo_get Fls/setrsyslog.sh "$tmp" || ! bash "$tmp"; then rm -f "$tmp"; return 1; fi
 rm -f "$tmp"
+fail2ban-client -t || return 1
+systemctl enable --now fail2ban.service && systemctl restart fail2ban.service && systemctl is-active --quiet fail2ban.service || return 1
 print_success "Fail2ban"
 }
 function ins_epro(){
 clear
 print_install "Menginstall ePro WebSocket Proxy"
-wget -O /usr/bin/ws "${REPO}Fls/ws" >/dev/null 2>&1
+repo_get Fls/ws /usr/bin/ws || return 1
 repo_get Cfg/tun.conf /usr/bin/tun.conf || return 1
-wget -O /etc/systemd/system/ws.service "${REPO}Fls/ws.service" >/dev/null 2>&1
+repo_get Fls/ws.service /etc/systemd/system/ws.service || return 1
 chmod +x /etc/systemd/system/ws.service
 chmod +x /usr/bin/ws
 chmod 644 /usr/bin/tun.conf
@@ -643,16 +656,49 @@ rm -f /root/key.pem
 rm -f /root/cert.pem
 print_success "All Packet"
 }
+check_menu_archive() {
+    python3 - "$1" <<'PYARCHIVE'
+import stat, sys, zipfile
+try:
+    with zipfile.ZipFile(sys.argv[1]) as z:
+        infos=z.infolist()
+        if len(infos)>512 or sum(i.file_size for i in infos)>64*1024*1024:
+            raise ValueError("Arsip menu terlalu besar")
+        seen=set()
+        for i in infos:
+            name=i.filename.rstrip('/')
+            parts=name.split('/')
+            mode=(i.external_attr>>16)&0o170000
+            if (not name or chr(92) in name or any(ord(c)<32 or ord(c)==127 for c in name) or
+                any(p in ('','.','..') for p in parts) or parts[0]!='menu' or name in seen or
+                len(parts)>3 or (len(parts)==3 and parts[1]!='optional-lib') or
+                (i.is_dir() and name not in ('menu','menu/optional-lib')) or
+                (not i.is_dir() and name in ('menu','menu/optional-lib')) or
+                mode not in (0,stat.S_IFDIR if i.is_dir() else stat.S_IFREG) or
+                i.file_size>16*1024*1024):
+                raise ValueError("Path/jenis entri menu tidak valid")
+            seen.add(name)
+        if 'menu/optional-lib/common.sh' not in seen or 'menu/ssh-sessions' not in seen:
+            raise ValueError("Arsip menu tidak lengkap")
+        z.setpassword(b"HeyHeyMauDecryptYaAwokawok")
+        if z.testzip() is not None: raise ValueError("CRC arsip tidak valid")
+except (OSError,ValueError,RuntimeError,NotImplementedError,zipfile.BadZipFile) as e:
+    print("Arsip ditolak: "+str(e),file=sys.stderr)
+    sys.exit(1)
+PYARCHIVE
+}
+
 function menu(){
 clear
 print_install "Memasang Menu Packet"
 local tmp; tmp=$(mktemp -d) || return 1
-repo_get Cdy/menu.zip "$tmp/menu.zip" && (cd "$tmp" && 7z x -y -pHeyHeyMauDecryptYaAwokawok menu.zip >/dev/null) || { rm -rf "$tmp"; return 1; }
-[[ -f "$tmp/menu/optional-features" && -f "$tmp/menu/optional-lib/common.sh" && -f "$tmp/menu/ssh-sessions" && -f "$tmp/menu/ssh-monitor" && -f "$tmp/menu/xray-account" ]] || { echo "Arsip menu bukan versi optional"; rm -rf "$tmp"; return 1; }
+repo_get Cdy/menu.zip "$tmp/menu.zip" && check_menu_archive "$tmp/menu.zip" && unzip -oq -P HeyHeyMauDecryptYaAwokawok "$tmp/menu.zip" -d "$tmp" || { rm -rf "$tmp"; return 1; }
+[[ -f "$tmp/menu/optional-features" && -f "$tmp/menu/optional-lib/common.sh" && -f "$tmp/menu/ssh-sessions" && -f "$tmp/menu/ssh-monitor" && -f "$tmp/menu/xray-account" && -f "$tmp/menu/ssh-account-safe" && -f "$tmp/menu/bot-account-patch" && -f "$tmp/menu/auto-unlock" && -f "$tmp/menu/autoscript_unlock.py" && -f "$tmp/menu/xray-log-maintenance" && -f "$tmp/menu/xray-proxy-ip" && -f "$tmp/menu/autoscript-check-os" ]] || { echo "Arsip menu bukan versi optional"; rm -rf "$tmp"; return 1; }
 install -d -m 755 /usr/local/sbin /usr/local/lib/autoscript-optional
 cp -a "$tmp/menu/optional-lib/." /usr/local/lib/autoscript-optional/ || return 1
 rm -rf "$tmp/menu/optional-lib"
 chmod +x "$tmp/menu/"*; cp -a "$tmp/menu/." /usr/local/sbin/ || return 1
+/usr/local/sbin/auto-unlock install || return 1
 install -d -m 700 /etc/autoscript-optional
 printf '%s\n' "$REPO" >/etc/autoscript-optional/repo
 [[ ! -d "$V5_SOURCE/Optional" ]] || printf '%s\n' "$V5_SOURCE" >/etc/autoscript-optional/source
@@ -695,20 +741,13 @@ SHELL=/bin/sh
 PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
 0 2 * * * root /usr/local/sbin/xp
 END
-cat >/etc/cron.d/logclean <<-END
-SHELL=/bin/sh
-PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
-*/10 * * * * root truncate -s 0 /var/log/syslog && truncate -s 0 /var/log/nginx/error.log && truncate -s 0 /var/log/nginx/access.log && truncate -s 0 /var/log/xray/error.log && truncate -s 0 /var/log/xray/access.log
-END
 chmod 644 /root/.profile
 cat >/etc/cron.d/daily_reboot <<-END
 SHELL=/bin/sh
 PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
 0 3 * * * root /sbin/reboot
 END
-echo "*/1 * * * * root echo -n > /var/log/nginx/access.log" >/etc/cron.d/log.nginx
-echo "*/1 * * * * root echo -n > /var/log/xray/access.log" >>/etc/cron.d/log.xray
-service cron restart
+systemctl restart cron.service || return 1
 cat >/home/daily_reboot <<-END
 5
 END
@@ -746,17 +785,15 @@ print_success "Menu Packet"
 function enable_services(){
 clear
 print_install "Enable Service"
-systemctl daemon-reload
-systemctl start netfilter-persistent
-systemctl enable --now rc-local
-systemctl enable --now cron
-systemctl enable --now netfilter-persistent
-systemctl restart nginx
-systemctl restart xray
-systemctl restart cron
-systemctl restart haproxy
+systemctl daemon-reload || return 1
+for unit in netfilter-persistent rc-local cron; do
+    systemctl enable --now "$unit.service" || return 1
+done
+for unit in nginx xray cron haproxy; do
+    systemctl restart "$unit.service" && systemctl is-active --quiet "$unit.service" || return 1
+done
+/usr/local/sbin/autoscript-check-os --core || return 1
 print_success "Enable Service"
-clear
 }
 function instal(){
 clear
@@ -781,8 +818,9 @@ ins_epro || { print_error "ins_epro gagal; instalasi dihentikan"; exit 1; }
 ins_restart || { print_error "ins_restart gagal; instalasi dihentikan"; exit 1; }
 menu || { print_error "Menu optional gagal dipasang"; exit 1; }
 core_limit || { print_error "Core limit gagal"; exit 1; }
-profile
-enable_services
+profile || { print_error "Konfigurasi cron gagal"; exit 1; }
+/usr/local/sbin/xray-log-maintenance || { print_error "Rotasi log Xray gagal"; exit 1; }
+enable_services || { print_error "Service inti belum sehat; cek autoscript-check-os"; exit 1; }
 restart_system
 }
 instal

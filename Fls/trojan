@@ -1,48 +1,6 @@
 #!/bin/bash
-  while true; do
-  sleep 30
-  mapfile -t data < <(/usr/local/sbin/xray-account quota-users trojan)
-  if [[ ! -e /etc/limit/trojan ]]; then
-  mkdir -p /etc/limit/trojan
-  fi
-  for user in "${data[@]}"
-  do        downlink=$(timeout 5 xray api stats --server=127.0.0.1:10000 -name "user>>>${user}>>>traffic>>>downlink" | grep -w "value" | awk '{print $2}' | cut -d '"' -f2);
-        downlink=${downlink//[^0-9]/}; downlink=${downlink:-0}
-        [[ ! -e /etc/limit/trojan/${user} ]] && echo "0" > /etc/limit/trojan/${user}
-        if [ -e /etc/limit/trojan/${user} ]; then
-        plus2=$(cat /etc/limit/trojan/${user});
-        if [[ ${plus2} -gt 0 ]]; then
-        plus3=$(( ${downlink} + ${plus2} ));
-        echo "${plus3}" > /etc/limit/trojan/"${user}"
-        timeout 5 xray api stats --server=127.0.0.1:10000 -name "user>>>${user}>>>traffic>>>downlink" -reset > /dev/null 2>&1
-        else
-        echo "${downlink}" > /etc/limit/trojan/"${user}"
-        timeout 5 xray api stats --server=127.0.0.1:10000 -name "user>>>${user}>>>traffic>>>downlink" -reset > /dev/null 2>&1
-        fi
-        fi
+# Core quota: use exact account identity and a durable non-reset Xray counters.
+while true; do
+    sleep 5
+    /usr/local/sbin/xray-account quota-check trojan
 done
-# Check ur Account
-for user in "${data[@]}"
-  do
-    if [ -e /etc/trojan/${user} ]; then
-      checkLimit=$(cat /etc/trojan/${user});
-      if [[ ${checkLimit} -gt 1 ]]; then
-      if [ -e /etc/limit/trojan/${user} ]; then
-      Usage=$(cat /etc/limit/trojan/${user});
-      if [[ ${Usage} -gt ${checkLimit} ]]; then
-        /usr/local/sbin/xray-account lock trojan "$user" quota "$Usage" "$checkLimit"
-      else
-      echo ""
-      fi
-      else
-      echo ""
-      fi
-      else
-      echo ""
-      fi
-      else
-      echo ""
-    fi
-  done
-done
-
