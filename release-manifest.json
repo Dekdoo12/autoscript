@@ -44,7 +44,7 @@
     "Fls/rc": "5456dda5436314c245610e190755c3197269544377cde772c1101d60258e1862",
     "Fls/runn.service": "5cb53da3f058628fadc41f3c487380a16c218bdbf968cff4ea570792ffffe9da",
     "Fls/server": "07673c02d324ad74fcea8afe9cdcf2197268eeda1c8a30adfcb35546b3887135",
-    "Fls/setrsyslog.sh": "ca9c97bd24f0382b05acc824a29b55b485b900bf3b2d94035185fcff15a14d48",
+    "Fls/setrsyslog.sh": "aaa257c630d8188f41a10c138c21da14865107cedc7ea87fbde4e7fc9428b0fa",
     "Fls/shadowsocks": "0c5a4185603a1f71173272e6be7b3fc650eb79f7b198a04b3a6edd3ef34a2c82",
     "Fls/socks.service": "d2e248026fcf74a0bb67d24c127bdd9c272f788e3927bf52aac508fc0bc5f9aa",
     "Fls/sshd": "5a7064c28ef14af0f1f398df7c2786a5adea8cf9ecb20dbcf9979f5743505ad7",
@@ -79,7 +79,7 @@
     "tests/test_lifecycle.sh": "d4593c7c67d923b1e536b1ba40e81e62c8f09c2637197100d6323749ca10aad7",
     "tests/test_optional.py": "4482de8718f0769a8f35e14bc02ca5de6a9fe660e4030df126b148eab32b34d1",
     "update.sh": "d2fe3ed03cec2066423805376e6eea585f0741927ae0b219c45f3caac7877418",
-    "v5.sh": "ba94fa61f7abc885c52c538dce8fd0a0063987ae0f04b6c450f4c1555da3fa58"
+    "v5.sh": "c484178f9bab49abd3fd7916844def68bdf653a6eb5375d447fcdd70deef69bb"
   },
   "schema": 1
 }

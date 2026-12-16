@@ -79,20 +79,20 @@ report_event() {
 }
 report_reason() {
     local f=$1
-    if grep -Eqi 'unable to locate package|no installation candidate|couldn.t find any package' "$f"; then echo 'Package unavailable in repository';
-    elif grep -Eqi 'could not get lock|unable to acquire.*lock|is another process using it' "$f"; then echo 'APT/DPKG lock held by another process';
+    if grep -Eqi 'could not get lock|unable to acquire.*lock|is another process using it' "$f"; then echo 'APT/DPKG lock held by another process';
     elif grep -Eqi 'temporary failure resolving|could not resolve|name or service not known' "$f"; then echo 'DNS resolution failed';
     elif grep -Eqi 'timed out|timeout|connection failed|failed to fetch|could not connect|network is unreachable' "$f"; then echo 'Network or repository download failure';
     elif grep -Eqi 'unmet dependencies|held broken packages|dependency problems|conflicts with' "$f"; then echo 'Dependency conflict';
     elif grep -Eqi 'no space left|not enough free space' "$f"; then echo 'Insufficient disk space';
     elif grep -Eqi 'not signed|no_pubkey|signature|certificate verification|certificate has expired' "$f"; then echo 'Repository signature or certificate error';
     elif grep -Eqi 'dpkg was interrupted|dpkg: error|sub-process.*dpkg' "$f"; then echo 'DPKG transaction failed';
+    elif grep -Eqi 'unable to locate package|no installation candidate|couldn.t find any package' "$f"; then echo 'Package unavailable in repository';
     elif grep -Eqi 'command not found|unzip([^[:alnum:]]+.*)?(not found|not installed|is required)|missing (required )?(dependency|dependencies)|required command.*not found' "$f"; then echo 'Required command or dependency missing';
     elif grep -Eqi 'permission denied|operation not permitted' "$f"; then echo 'Permission denied';
     else echo 'See sanitized install.log for command output'; fi
 }
 report_retry() {
-    local fallback=0 attempt rc label tmp reason
+    local fallback=0 attempt rc label tmp reason stopped_missing=0 detail
     local -a pipe_rc
     REPORT_PACKAGE_REASON=
     if [[ $1 == --fallback ]]; then fallback=1; shift; fi
@@ -103,7 +103,7 @@ report_retry() {
         if (( REPORT_READY )); then tmp=$(mktemp "$REPORT_DIR/.package-XXXXXXXX") || tmp=; fi
         if [[ -n $tmp ]]; then
             # Preserve the actual package exit code, not tee/awk exit status.
-            "$@" 2>&1 | (set -o pipefail; tee -a -p /dev/fd/3 | report_sanitize > "$tmp") 3>&1
+            LC_ALL=C "$@" 2>&1 | (set -o pipefail; tee -a -p /dev/fd/3 | report_sanitize > "$tmp") 3>&1
             pipe_rc=("${PIPESTATUS[@]}"); rc=${pipe_rc[0]}
             if (( pipe_rc[1] )); then REPORT_WRITE_FAILED=1; report_event WARN 'package output capture' "${pipe_rc[1]}" 'Diagnostic capture failed'; fi
             reason=$(report_reason "$tmp")
@@ -111,7 +111,7 @@ report_retry() {
             rm -f -- "$tmp"
         else
             if (( REPORT_READY )); then REPORT_WRITE_FAILED=1; fi
-            "$@"; rc=$?; reason='Package command failed; diagnostic log unavailable'
+            LC_ALL=C "$@"; rc=$?; reason='Package command failed; diagnostic log unavailable'
         fi
         REPORT_PACKAGE_REASON=$reason
         if (( rc == 0 )); then
@@ -121,13 +121,22 @@ report_retry() {
             if (( attempt > 1 )); then report_event RECOVERED "$label" 0 "Succeeded on attempt $attempt"; fi
             return 0
         fi
+        # A missing package cannot appear by repeating the same APT command
+        # against unchanged package indexes. Keep retries for transient
+        # failures, and let the existing group isolation handle other packages.
+        if (( rc == 100 )) && [[ $1 == apt-get || $1 == apt ]] && [[ $reason == 'Package unavailable in repository' ]]; then
+            stopped_missing=1
+            break
+        fi
         if (( attempt < 3 )); then
             report_event RETRY "$label" "$rc" "$reason; attempt $attempt/3"
             sleep 5
         fi
     done
-    if (( fallback )); then report_event FALLBACK "$label" "$rc" "$reason; trying original alternative";
-    else report_event FAILED "$label" "$rc" "$reason; all 3 attempts failed; continuing"; fi
+    if (( stopped_missing )); then detail="no retry against unchanged APT indexes";
+    else detail="all 3 attempts failed"; fi
+    if (( fallback )); then report_event FALLBACK "$label" "$rc" "$reason; $detail; trying original alternative";
+    else report_event FAILED "$label" "$rc" "$reason; $detail; continuing"; fi
     return "$rc"
 }
 # APT aborts a whole install transaction if even one named package is unavailable.
@@ -156,6 +165,14 @@ report_install_group() {
             return "$rc"
             ;;
     esac
+}
+# Query the configured OS repositories instead of assuming the Python
+# metapackage exists on every Ubuntu/Debian release.
+apt_has_candidate() {
+    local info candidate
+    info=$(LC_ALL=C apt-cache policy "$1") || return 2
+    candidate=$(awk '/^[[:space:]]*Candidate:/ {print $2; exit}' <<< "$info")
+    [[ -n $candidate && $candidate != '(none)' ]]
 }
 report_stage() {
     REPORT_STAGE=$1
@@ -357,8 +374,20 @@ NC='\e[0m'
 red='\e[1;31m'
 green='\e[0;32m'
 TIME=$(date '+%d %b %Y')
+save_preflight_ip() {
+    local ip=$1 dest=$2 parent stage
+    parent=$(dirname -- "$dest")
+    [[ -n $ip && $ip =~ ^[0-9A-Fa-f:.]+$ ]] || return 1
+    [[ ! -L "$parent" && ( ! -e "$parent" || -d "$parent" ) ]] || return 1
+    mkdir -p -- "$parent" || return 1
+    [[ -O "$parent" && ! -L "$dest" && ( ! -e "$dest" || -f "$dest" ) ]] || return 1
+    stage=$(mktemp "$parent/.autoscript-ip.XXXXXXXX") || return 1
+    if printf '%s\n' "$ip" > "$stage" && chmod 644 "$stage" && mv -fT -- "$stage" "$dest"; then return 0; fi
+    rm -f -- "$stage"
+    return 1
+}
 ipsaya=$(wget -qO- ipinfo.io/ip)
-echo "$ipsaya" > /etc/bin/.ipvps
+save_preflight_ip "$ipsaya" /etc/bin/.ipvps || report_guard "Save VPS IP preflight" "$?"
 TIMES="10"
 # Parse bot configuration as data, never as shell code.
 load_install_bot_config() {
@@ -641,6 +670,26 @@ report_retry apt-get remove --purge ufw firewalld apache2 -y || :
 report_retry apt-get install -y --no-install-recommends software-properties-common || :
 echo iptables-persistent iptables-persistent/autosave_v4 boolean true | debconf-set-selections
 echo iptables-persistent iptables-persistent/autosave_v6 boolean true | debconf-set-selections
+local -a python_extras=()
+local python_candidate_rc
+if apt_has_candidate python3-full; then
+    python_extras=(python3-full)
+else
+    python_candidate_rc=$?
+    if (( python_candidate_rc == 2 )); then
+        # Unknown cache state: retain the original package request, with the
+        # normal APT fallback/error report if it fails.
+        python_extras=(python3-full)
+        report_event WARN "Python package selection" 0 "APT candidate probe failed; trying original Python packages"
+    else
+        if apt_has_candidate python3-venv; then
+            python_extras=(python3-venv)
+            report_event WARN "Python package selection" 0 "python3-full unavailable on this repository; using python3 and python3-venv"
+        else
+            report_event WARN "Python package selection" 0 "Optional Python metapackage/venv unavailable; python3 runtime still required"
+        fi
+    fi
+fi
 report_install_group \
   gawk iptables iptables-persistent netfilter-persistent figlet ruby libxml-parser-perl \
   squid nmap screen curl jq bzip2 gzip coreutils rsyslog iftop htop zip unzip net-tools \
@@ -649,7 +698,7 @@ report_install_group \
   ntpdate xz-utils gnupg2 dnsutils lsb-release chrony libnss3-dev libnspr4-dev pkg-config libpam0g-dev \
   libcap-ng-dev libcap-ng-utils libselinux1-dev libcurl4-openssl-dev flex bison make \
   libnss3-tools libevent-dev xl2tpd apt git speedtest-cli p7zip-full libjpeg-dev \
-  zlib1g-dev python3-full python3 shc nodejs nginx php \
+  zlib1g-dev "${python_extras[@]}" python3 shc nodejs nginx php \
   php-fpm php-cli php-mysql || :
 report_retry apt purge -y apache2 stunnel4 stunnel || :
 systemctl enable chrony --now
@@ -1111,6 +1160,24 @@ echo "Yellow" >> /etc/handeling
 print_success "Dropbear"
 }
 clear
+vnstat_register_interface() {
+    local iface=$1 version major
+    [[ $iface =~ ^[a-zA-Z0-9_.:-]{1,15}$ && $iface != lo ]] || return 1
+    version=$(vnstat --version) || return 1
+    [[ $version =~ [Vv][Nn][Ss]tat[[:space:]]+([0-9]+)\. ]] || return 1
+    major=${BASH_REMATCH[1]}
+    if (( major >= 2 )); then
+        # Query only one day of the selected interface. Existing databases
+        # are left intact; --add creates a missing entry, never removes one.
+        if vnstat -i "$iface" --json d 1 >/dev/null 2>&1; then return 0; fi
+        if vnstat --add -i "$iface"; then return 0; fi
+        # Handle an auto-initialized interface added by vnstatd meanwhile.
+        vnstat -i "$iface" --json d 1 >/dev/null 2>&1
+    elif (( major == 1 )); then
+        if vnstat -i "$iface" --query >/dev/null 2>&1; then return 0; fi
+        vnstat -u -i "$iface"
+    else return 1; fi
+}
 function ins_vnstat(){
 clear
 print_install "Menginstall Vnstat"
@@ -1127,13 +1194,24 @@ if vnstat_work=$(mktemp -d); then
     rm -rf -- "$vnstat_work"
 else report_guard "VnStat staging" "$?"; fi
 cd
-vnstat -u -i $NET
-sed -i 's/Interface "'""eth0""'"/Interface "'""$NET""'"/g' /etc/vnstat.conf
-chown vnstat:vnstat /var/lib/vnstat -R
-systemctl enable vnstat
-/etc/init.d/vnstat restart
-/etc/init.d/vnstat status
-print_success "Vnstat"
+local vnstat_rc=0
+if [[ $NET =~ ^[a-zA-Z0-9_.:-]{1,15}$ && $NET != lo && -d "/sys/class/net/$NET" ]]; then
+    if vnstat_register_interface "$NET"; then :; else report_guard "Register VnStat interface" "$?"; vnstat_rc=1; fi
+    # Change only the stock default interface, not a custom selection.
+    if [[ -f /etc/vnstat.conf && ! -L /etc/vnstat.conf ]]; then
+        sed -i -E "s/^([[:blank:]]*Interface[[:blank:]]+)\"eth0\"/\1\"$NET\"/" /etc/vnstat.conf || { report_guard "VnStat interface configuration" "$?"; vnstat_rc=1; }
+    fi
+else
+    report_event FAILED "VnStat interface" 1 "No usable network interface detected"
+    vnstat_rc=1
+fi
+# Retain the original database directory and all historical counters.
+chown vnstat:vnstat /var/lib/vnstat -R || { report_guard "VnStat database permissions" "$?"; vnstat_rc=1; }
+systemctl enable vnstat || { report_guard "Enable VnStat" "$?"; vnstat_rc=1; }
+/etc/init.d/vnstat restart || { report_guard "Restart VnStat" "$?"; vnstat_rc=1; }
+/etc/init.d/vnstat status || { report_guard "Verify VnStat status" "$?"; vnstat_rc=1; }
+if (( vnstat_rc == 0 )); then print_success "Vnstat"; fi
+return "$vnstat_rc"
 }
 function ins_backup(){
 clear
@@ -1220,8 +1298,11 @@ clear
 echo "Banner /etc/banner.txt" >>/etc/ssh/sshd_config
 sed -i 's@DROPBEAR_BANNER=""@DROPBEAR_BANNER="/etc/banner.txt"@g' /etc/default/dropbear
 repo_get Bnr/issue.net /etc/banner.txt
-repo_get Fls/setrsyslog.sh setrsyslog.sh && chmod +x setrsyslog.sh && ./setrsyslog.sh || report_guard "Configure rsyslog" "$?"
-print_success "Fail2ban"
+if repo_get Fls/setrsyslog.sh setrsyslog.sh && chmod +x setrsyslog.sh && ./setrsyslog.sh; then
+    print_success "Fail2ban"
+else
+    report_guard "Configure rsyslog" "$?"
+fi
 }
 function ins_epro(){
 clear
