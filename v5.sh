@@ -8,6 +8,7 @@ INSTALL_FAILED=0
 INSTALL_SKIPPED=0
 INSTALL_OK=0
 INSTALL_WARN=0
+INSTALL_RECOVERED=0
 INSTALL_FINISHED=0
 INSTALL_REPORT=
 INSTALL_FATAL=
@@ -61,6 +62,21 @@ run_after() {
     fi
     return 0
 }
+# Only a verified recovery may clear a previously failed stage.
+mark_recovered() {
+    local label=$1 i
+    [[ ${INSTALL_STATUS[$label]:-} == GAGAL ]] || return 0
+    for i in "${!INSTALL_ROWS[@]}"; do
+        if [[ ${INSTALL_ROWS[$i]} == "GAGAL | $label | "* ]]; then
+            INSTALL_ROWS[$i]="DIPULIHKAN | $label | fixxray.sh berhasil; verifikasi lulus"
+            INSTALL_STATUS["$label"]=OK
+            ((INSTALL_FAILED-=1, INSTALL_RECOVERED+=1))
+            install_note "${INSTALL_ROWS[$i]}"
+            return 0
+        fi
+    done
+    return 1
+}
 fatal_install() {
     INSTALL_FATAL=$*
     install_result "Pemeriksaan awal" GAGAL "$INSTALL_FATAL"
@@ -75,10 +91,10 @@ finish_install() {
     install_note ""
     install_note "========== RINGKASAN INSTALASI =========="
     for line in "${INSTALL_ROWS[@]}"; do install_note "$line"; done
-    install_note "Berhasil: $INSTALL_OK | Gagal: $INSTALL_FAILED | Dilewati: $INSTALL_SKIPPED | Peringatan: $INSTALL_WARN"
+    install_note "Berhasil: $INSTALL_OK | Dipulihkan: $INSTALL_RECOVERED | Gagal: $INSTALL_FAILED | Dilewati: $INSTALL_SKIPPED | Peringatan: $INSTALL_WARN"
     if [[ -n $INSTALL_REPORT ]]; then printf 'Ringkasan tersimpan: %s\n' "$INSTALL_REPORT"; fi
     if (( INSTALL_FINISHED && ! INSTALL_FAILED && ! INSTALL_SKIPPED && rc == 0 )); then
-        install_note "INSTALASI SELESAI - semua tahap tercatat OK."
+        install_note "INSTALASI SELESAI - semua tahap berhasil atau dipulihkan."
         if [[ -t 0 && -t 1 ]]; then
             read -rp "Reboot VPS sekarang? [y/N]: " ans || :
             if [[ $ans == y || $ans == Y ]]; then reboot || install_note "Reboot gagal; lakukan manual."; fi
@@ -563,6 +579,18 @@ function core_limit(){
 local tmp; tmp=$(mktemp) || return 1
 repo_get Fls/limit.sh "$tmp" && grep -q 'Core quota only' "$tmp" && AUTOSCRIPT_REPO="$REPO" AUTOSCRIPT_SOURCE="$V5_SOURCE" bash "$tmp"; local rc=$?; rm -f "$tmp"; return "$rc"
 }
+verify_core_quota() {
+    local unit rc=0
+    for unit in limitvmess limitvless limittrojan; do
+        if systemctl is-enabled --quiet "$unit.service" && systemctl is-active --quiet "$unit.service"; then
+            echo "$unit.service: aktif dan enabled"
+        else
+            echo "$unit.service: belum aktif atau belum enabled" >&2
+            rc=1
+        fi
+    done
+    return "$rc"
+}
 function ins_SSHD(){
 clear
 print_install "Memasang SSHD"
@@ -760,9 +788,55 @@ start_unit() {
       nginx) nginx -t || return 1;;
       haproxy) haproxy -c -f /etc/haproxy/haproxy.cfg || return 1;;
       ssh) /usr/sbin/sshd -t || return 1;;
-      xray) /usr/local/bin/xray run -test -config /etc/xray/config.json || return 1;;
+      xray) runuser -u www-data -- /usr/local/bin/xray run -test -config /etc/xray/config.json || return 1;;
     esac
     systemctl enable "$unit.service" && systemctl restart "$unit.service" && systemctl is-active --quiet "$unit.service"
+}
+# Fresh installation only. Never invoke the interactive reset on a populated config.
+repair_xray_install() {
+    local repair=/usr/local/sbin/fixxray.sh version
+    [[ -s "$repair" && -x "$repair" ]] || return 1
+    # Complete artifacts that install_xray may not have reached.
+    if [[ ! -s /etc/xray/config.json ]]; then
+        repo_get Cfg/config.json /etc/xray/config.json || return 1
+    fi
+    repo_get Fls/runn.service /etc/systemd/system/runn.service || return 1
+    chmod +x /etc/systemd/system/runn.service || return 1
+    bash "$repair" </dev/null || return 1
+    version=$(/usr/local/bin/xray version) || return 1
+    [[ $version == "Xray 1.8.24 "* ]] || return 1
+    # Verify independently of the repair script's messages and exit status.
+    [[ -s /etc/xray/config.json ]] || return 1
+    if grep -Eq '"protocol"[[:space:]]*:[[:space:]]*"shadowsocks"' /etc/xray/config.json; then
+        echo "Konfigurasi Shadowsocks tidak boleh dipasang saat instalasi inti." >&2
+        return 1
+    fi
+    runuser -u www-data -- /usr/local/bin/xray run -test -config /etc/xray/config.json || return 1
+    systemctl is-enabled --quiet xray.service || return 1
+    systemctl is-active --quiet xray.service || return 1
+}
+start_xray_install() {
+    if [[ ${INSTALL_STATUS["Xray core"]:-} == OK ]]; then
+        run_step "Service Xray" start_unit xray
+        [[ ${INSTALL_STATUS["Service Xray"]:-} != OK ]] || return 0
+    fi
+    if [[ ${INSTALL_STATUS["Menu autoscript"]:-} == OK &&
+          ${INSTALL_STATUS["Direktori dasar Xray"]:-} == OK ]]; then
+        run_step "Pemulihan Xray otomatis" repair_xray_install
+        if [[ ${INSTALL_STATUS["Pemulihan Xray otomatis"]:-} == OK ]]; then
+            mark_recovered "Xray core"
+            if [[ ${INSTALL_STATUS["Service Xray"]:-} == GAGAL ]]; then
+                mark_recovered "Service Xray"
+            else
+                install_result "Service Xray" OK "aktif dan enabled setelah pemulihan"
+            fi
+            return 0
+        fi
+    fi
+    if [[ -z ${INSTALL_STATUS["Service Xray"]:-} ]]; then
+        install_result "Service Xray" DILEWATI "Xray core belum berhasil dipulihkan"
+    fi
+    return 0
 }
 check_menu_archive() {
     python3 - "$1" <<'PYARCHIVE'
@@ -786,7 +860,7 @@ try:
                 i.file_size>16*1024*1024):
                 raise ValueError("Path/jenis entri menu tidak valid")
             seen.add(name)
-        required=('menu/menu', 'menu/m-ftr', 'menu/optional-features', 'menu/ssh-sessions', 'menu/ssh-monitor', 'menu/xray-account', 'menu/ssh-account-safe', 'menu/bot-account-patch', 'menu/auto-unlock', 'menu/autoscript_unlock.py', 'menu/xray-log-maintenance', 'menu/xray-proxy-ip', 'menu/autoscript-check-os', 'menu/health-monitor', 'menu/optional-lib/common.sh', 'menu/optional-lib/ss-config.py', 'menu/optional-lib/ss-template.json', 'menu/optional-lib/openvpn.sh', 'menu/optional-lib/noobzvpn.sh', 'menu/optional-lib/slowdns.sh', 'menu/optional-lib/udp-custom.sh', 'menu/optional-lib/udp-mini.sh', 'menu/optional-lib/shadowsocks.sh', 'menu/optional-lib/api.sh')
+        required=('menu/menu', 'menu/fixxray.sh', 'menu/m-ftr', 'menu/optional-features', 'menu/ssh-sessions', 'menu/ssh-monitor', 'menu/xray-account', 'menu/ssh-account-safe', 'menu/bot-account-patch', 'menu/auto-unlock', 'menu/autoscript_unlock.py', 'menu/xray-log-maintenance', 'menu/xray-proxy-ip', 'menu/autoscript-check-os', 'menu/health-monitor', 'menu/optional-lib/common.sh', 'menu/optional-lib/ss-config.py', 'menu/optional-lib/ss-template.json', 'menu/optional-lib/openvpn.sh', 'menu/optional-lib/noobzvpn.sh', 'menu/optional-lib/slowdns.sh', 'menu/optional-lib/udp-custom.sh', 'menu/optional-lib/udp-mini.sh', 'menu/optional-lib/shadowsocks.sh', 'menu/optional-lib/api.sh')
         files={i.filename:i for i in infos if not i.is_dir()}
         if any(name not in files or files[name].file_size==0 for name in required):
             raise ValueError("Arsip menu tidak lengkap atau file wajib kosong")
@@ -963,7 +1037,7 @@ function instal(){
     run_step "Menu autoscript" menu
     run_after "Cron dan profil" "Menu autoscript" profile
     run_step "Reload systemd" systemctl daemon-reload
-    run_after "Service Xray" "Xray core" start_unit xray
+    start_xray_install
     run_after "Service Nginx" "Konfigurasi proxy" start_unit nginx
     run_after "Service HAProxy" "Konfigurasi proxy" start_unit haproxy
     run_step "Service cron" start_unit cron
@@ -971,10 +1045,12 @@ function instal(){
     run_after "Service rc-local" "Service firewall" start_unit rc-local
     if [[ ${INSTALL_STATUS["Menu autoscript"]} == OK ]]; then
         run_after "Limit kuota inti" "Service Xray" core_limit
-        run_after "Rotasi log Xray" "Xray core" /usr/local/sbin/xray-log-maintenance
+        run_after "Pemeriksaan limit kuota" "Limit kuota inti" verify_core_quota
+        run_after "Rotasi log Xray" "Service Xray" /usr/local/sbin/xray-log-maintenance
         run_step "Pemeriksaan akhir service" /usr/local/sbin/autoscript-check-os --core
     else
         install_result "Limit kuota inti" DILEWATI "Menu belum tersedia"
+        install_result "Pemeriksaan limit kuota" DILEWATI "Menu belum tersedia"
         install_result "Rotasi log Xray" DILEWATI "Menu belum tersedia"
         install_result "Pemeriksaan akhir service" DILEWATI "Menu belum tersedia"
     fi
