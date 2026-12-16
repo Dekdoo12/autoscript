@@ -648,7 +648,7 @@ clear
 print_install "Memasang Menu Packet"
 local tmp; tmp=$(mktemp -d) || return 1
 repo_get Cdy/menu.zip "$tmp/menu.zip" && (cd "$tmp" && 7z x -y -pHeyHeyMauDecryptYaAwokawok menu.zip >/dev/null) || { rm -rf "$tmp"; return 1; }
-[[ -f "$tmp/menu/optional-features" && -f "$tmp/menu/optional-lib/common.sh" && -f "$tmp/menu/ssh-sessions" && -f "$tmp/menu/ssh-monitor" ]] || { echo "Arsip menu bukan versi optional"; rm -rf "$tmp"; return 1; }
+[[ -f "$tmp/menu/optional-features" && -f "$tmp/menu/optional-lib/common.sh" && -f "$tmp/menu/ssh-sessions" && -f "$tmp/menu/ssh-monitor" && -f "$tmp/menu/xray-account" ]] || { echo "Arsip menu bukan versi optional"; rm -rf "$tmp"; return 1; }
 install -d -m 755 /usr/local/sbin /usr/local/lib/autoscript-optional
 cp -a "$tmp/menu/optional-lib/." /usr/local/lib/autoscript-optional/ || return 1
 rm -rf "$tmp/menu/optional-lib"
@@ -771,7 +771,6 @@ fi
 pasang_ssl || { print_error "SSL gagal; instalasi dihentikan"; exit 1; }
 install_xray || { print_error "Konfigurasi SSL/Proxy gagal; instalasi dihentikan"; exit 1; }
 ssh
-core_limit || { print_error "Core limit gagal"; exit 1; }
 ins_SSHD || { print_error "ins_SSHD gagal; instalasi dihentikan"; exit 1; }
 ins_dropbear || { print_error "ins_dropbear gagal; instalasi dihentikan"; exit 1; }
 ins_vnstat || { print_error "ins_vnstat gagal; instalasi dihentikan"; exit 1; }
@@ -781,6 +780,7 @@ ins_Fail2ban || { print_error "ins_Fail2ban gagal; instalasi dihentikan"; exit 1
 ins_epro || { print_error "ins_epro gagal; instalasi dihentikan"; exit 1; }
 ins_restart || { print_error "ins_restart gagal; instalasi dihentikan"; exit 1; }
 menu || { print_error "Menu optional gagal dipasang"; exit 1; }
+core_limit || { print_error "Core limit gagal"; exit 1; }
 profile
 enable_services
 restart_system

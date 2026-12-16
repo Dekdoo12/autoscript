@@ -1,0 +1,14 @@
+[Unit]
+Description=Xray Trojan IP limit
+After=network-online.target xray.service
+
+[Service]
+Type=simple
+User=root
+NoNewPrivileges=true
+ExecStart=/usr/bin/limit-ip trip --loop
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
