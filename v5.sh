@@ -48,7 +48,8 @@ red='\e[1;31m'
 green='\e[0;32m'
 TIME=$(date '+%d %b %Y')
 ipsaya=$(wget -qO- ipinfo.io/ip)
-echo "$ipsaya" > /etc/bin/.ipvps
+mkdir -p /etc/bin || exit 1
+printf "%s\n" "$ipsaya" > /etc/bin/.ipvps || exit 1
 TIMES="10"
 eval $(wget -qO- "https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Fls/botkey")
 URL="https://api.telegram.org/bot$KEY/sendMessage"
@@ -135,7 +136,7 @@ clear
 REPO="${AUTOSCRIPT_REPO:-https://raw.githubusercontent.com/Dekdoo12/autoscript/main}/"
 REPO="${REPO%/}/"
 V5_SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-repo_get() { if [[ -f "$V5_SOURCE/$1" ]]; then cp -- "$V5_SOURCE/$1" "$2"; else wget --timeout=25 --tries=3 -q -O "$2" "${REPO}$1"; fi; }
+repo_get() { if [[ -f "$V5_SOURCE/$1" ]]; then cp -- "$V5_SOURCE/$1" "$2"; else wget --timeout=25 --tries=3 -q -O "$2" "${REPO}$1"; fi && [[ -s "$2" ]]; }
 V5_LOCAL_MENU="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/Cdy/menu.zip"
 start=$(date +%s)
 secs_to_human() {
@@ -245,40 +246,40 @@ chronyc tracking -v
 print_success "Packet Yang Dibutuhkan"
 }
 clear
-function pasang_domain() {
-echo -e ""
-clear
-echo -e "    ----------------------------------"
-echo -e "   |\e[1;32mPlease Select a Domain Type Below \e[0m|"
-echo -e "    ----------------------------------"
-echo -e "     \e[1;32m1)\e[0m Your Domain"
-echo -e "     \e[1;32m2)\e[0m Random Domain "
-echo -e "   ------------------------------------"
-read -p "   Please select numbers 1-2 or Any Button(Random) : " host
-echo ""
-if [[ $host == "1" ]]; then
-clear
-echo ""
-echo ""
-echo -e "   \e[1;36m_______________________________$NC"
-echo -e "   \e[1;32m      CHANGES DOMAIN $NC"
-echo -e "   \e[1;36m_______________________________$NC"
-echo -e ""
-read -p "   INPUT YOUR DOMAIN :   " host1
-echo "IP=${host1}" >> /var/lib/kyt/ipvps.conf
-echo $host1 > /etc/xray/domain
-echo $host1 > /root/domain
-echo ".::. KIZARUVPN .::." > /etc/xray/username
-echo ""
-elif [[ $host == "2" ]]; then
-wget ${REPO}Fls/cf.sh && chmod +x cf.sh && ./cf.sh
-rm -f /root/cf.sh
-clear
-else
-print_install "Random Subdomain/Domain is Used"
-clear
-fi
+# Hostname only: reject malformed input before interpolation into configs.
+valid_domain() {
+    local d=$1 label
+    [[ ${#d} -le 253 && $d == *.* && $d != .* && $d != *. ]] || return 1
+    [[ $d =~ ^[A-Za-z0-9.-]+$ && ! $d =~ ^[0-9.]+$ && $d != *..* ]] || return 1
+    local -a labels
+    IFS=. read -ra labels <<< "$d"
+    for label in "${labels[@]}"; do
+        [[ ${#label} -le 63 && $label =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] || return 1
+    done
 }
+function pasang_domain() {
+    local host host1 tmp
+    echo "1.) Your Domain"
+    echo "2.) Random Domain"
+    read -rp "Please select [1-2]: " host || return 1
+    case "$host" in
+        1) read -rp "INPUT YOUR DOMAIN: " host1 || return 1;;
+        2)
+            tmp=$(mktemp) || return 1
+            if ! repo_get Fls/cf.sh "$tmp" || ! bash -n "$tmp" || ! bash "$tmp"; then
+                rm -f "$tmp"; return 1
+            fi
+            rm -f "$tmp"
+            host1=$(cat /etc/xray/domain) || return 1;;
+        *) echo "Pilihan domain tidak valid." >&2; return 1;;
+    esac
+    valid_domain "$host1" || { echo "Domain tidak valid." >&2; return 1; }
+    printf 'IP=%s\n' "$host1" > /var/lib/kyt/ipvps.conf &&
+    printf '%s\n' "$host1" > /etc/xray/domain &&
+    printf '%s\n' "$host1" > /root/domain &&
+    printf '%s\n' ".::. KIZARUVPN .::." > /etc/xray/username
+}
+
 clear
 restart_system() {
 USRSC=$(wget -qO- https://raw.githubusercontent.com/kizaruvpn/izinsc/main/ip | grep $ipsaya | awk '{print $2}')
@@ -306,7 +307,7 @@ function pasang_ssl() {
 clear
 print_install "Memasang SSL Pada Domain"
 domain=$(cat /etc/xray/domain) || return 1
-[[ -n "$domain" ]] || { echo "Domain kosong" >&2; return 1; }
+valid_domain "$domain" || { echo "Domain tidak valid" >&2; return 1; }
 mkdir -p /root/.acme.sh || return 1
 systemctl stop nginx haproxy || return 1
 if [[ ! -x /root/.acme.sh/acme.sh ]]; then
@@ -599,6 +600,18 @@ fail2ban-client -t || return 1
 systemctl enable --now fail2ban.service && systemctl restart fail2ban.service && systemctl is-active --quiet fail2ban.service || return 1
 print_success "Fail2ban"
 }
+# Replace geo data only after complete, non-empty download; preserve installed fallback.
+refresh_geo() {
+    local file=$1 target="$2/$1" tmp
+    tmp=$(mktemp -- "$2/.geo-XXXXXX") || return 1
+    if wget --timeout=25 --tries=2 -q -O "$tmp" "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/$file" &&
+       [[ -s "$tmp" ]] && chmod 644 "$tmp" && mv -f -- "$tmp" "$target"; then
+        return 0
+    fi
+    rm -f -- "$tmp"
+    [[ -s "$target" ]] || { echo "Geo data $file tidak tersedia." >&2; return 1; }
+    echo "Unduhan $file gagal; file sebelumnya dipertahankan." >&2
+}
 function ins_epro(){
 clear
 print_install "Menginstall ePro WebSocket Proxy"
@@ -611,8 +624,10 @@ chmod 644 /usr/bin/tun.conf
 systemctl daemon-reload || return 1
 systemctl enable --now ws || return 1
 systemctl restart ws || return 1
-wget -q -O /usr/local/share/xray/geosite.dat "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat" >/dev/null 2>&1
-wget -q -O /usr/local/share/xray/geoip.dat "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat" >/dev/null 2>&1
+install -d -m 755 /usr/local/share/xray || return 1
+refresh_geo geosite.dat /usr/local/share/xray || return 1
+refresh_geo geoip.dat /usr/local/share/xray || return 1
+/usr/local/bin/xray run -test -config /etc/xray/config.json || return 1
 wget -O /usr/sbin/ftvpn "${REPO}Fls/ftvpn" >/dev/null 2>&1
 chmod +x /usr/sbin/ftvpn
 iptables -A FORWARD -m string --string "get_peers" --algo bm -j DROP
@@ -678,8 +693,10 @@ try:
                 i.file_size>16*1024*1024):
                 raise ValueError("Path/jenis entri menu tidak valid")
             seen.add(name)
-        if 'menu/optional-lib/common.sh' not in seen or 'menu/ssh-sessions' not in seen:
-            raise ValueError("Arsip menu tidak lengkap")
+        required=('menu/menu', 'menu/m-ftr', 'menu/optional-features', 'menu/ssh-sessions', 'menu/ssh-monitor', 'menu/xray-account', 'menu/ssh-account-safe', 'menu/bot-account-patch', 'menu/auto-unlock', 'menu/autoscript_unlock.py', 'menu/xray-log-maintenance', 'menu/xray-proxy-ip', 'menu/autoscript-check-os', 'menu/health-monitor', 'menu/optional-lib/common.sh', 'menu/optional-lib/ss-config.py', 'menu/optional-lib/ss-template.json', 'menu/optional-lib/openvpn.sh', 'menu/optional-lib/noobzvpn.sh', 'menu/optional-lib/slowdns.sh', 'menu/optional-lib/udp-custom.sh', 'menu/optional-lib/udp-mini.sh', 'menu/optional-lib/shadowsocks.sh', 'menu/optional-lib/api.sh')
+        files={i.filename:i for i in infos if not i.is_dir()}
+        if any(name not in files or files[name].file_size==0 for name in required):
+            raise ValueError("Arsip menu tidak lengkap atau file wajib kosong")
         z.setpassword(b"HeyHeyMauDecryptYaAwokawok")
         if z.testzip() is not None: raise ValueError("CRC arsip tidak valid")
 except (OSError,ValueError,RuntimeError,NotImplementedError,zipfile.BadZipFile) as e:
@@ -688,13 +705,33 @@ except (OSError,ValueError,RuntimeError,NotImplementedError,zipfile.BadZipFile) 
 PYARCHIVE
 }
 
+validate_menu_syntax() {
+    python3 - "$1" <<'PYVALID'
+import ast, pathlib, subprocess, sys
+root=pathlib.Path(sys.argv[1])
+for p in root.rglob('*'):
+    if p.is_symlink() or (not p.is_file() and not p.is_dir()):
+        raise SystemExit("Arsip berisi target tidak aman")
+    if p.is_dir():
+        if p != root/'optional-lib': raise SystemExit("Direktori arsip tidak dikenal")
+        continue
+    if p.parent not in (root,root/'optional-lib'): raise SystemExit("Path arsip tidak valid")
+    data=p.read_bytes()
+    first=data.splitlines()[0] if data else b''
+    if b'python' in first or p.suffix=='.py': ast.parse(data,filename=str(p))
+    elif b'bash' in first or first==b'#!/bin/sh' or p.suffix=='.sh':
+        subprocess.run(['bash','-n',str(p)],check=True)
+PYVALID
+}
+
 function menu(){
 clear
 print_install "Memasang Menu Packet"
 local tmp; tmp=$(mktemp -d) || return 1
 repo_get Cdy/menu.zip "$tmp/menu.zip" && check_menu_archive "$tmp/menu.zip" && unzip -oq -P HeyHeyMauDecryptYaAwokawok "$tmp/menu.zip" -d "$tmp" || { rm -rf "$tmp"; return 1; }
-[[ -f "$tmp/menu/optional-features" && -f "$tmp/menu/optional-lib/common.sh" && -f "$tmp/menu/ssh-sessions" && -f "$tmp/menu/ssh-monitor" && -f "$tmp/menu/xray-account" && -f "$tmp/menu/ssh-account-safe" && -f "$tmp/menu/bot-account-patch" && -f "$tmp/menu/auto-unlock" && -f "$tmp/menu/autoscript_unlock.py" && -f "$tmp/menu/xray-log-maintenance" && -f "$tmp/menu/xray-proxy-ip" && -f "$tmp/menu/autoscript-check-os" ]] || { echo "Arsip menu bukan versi optional"; rm -rf "$tmp"; return 1; }
-install -d -m 755 /usr/local/sbin /usr/local/lib/autoscript-optional
+[[ -f "$tmp/menu/optional-features" && -f "$tmp/menu/optional-lib/common.sh" && -f "$tmp/menu/ssh-sessions" && -f "$tmp/menu/ssh-monitor" && -f "$tmp/menu/xray-account" && -f "$tmp/menu/ssh-account-safe" && -f "$tmp/menu/bot-account-patch" && -f "$tmp/menu/auto-unlock" && -f "$tmp/menu/autoscript_unlock.py" && -f "$tmp/menu/xray-log-maintenance" && -f "$tmp/menu/xray-proxy-ip" && -f "$tmp/menu/autoscript-check-os" && -f "$tmp/menu/health-monitor" ]] || { echo "Arsip menu bukan versi optional"; rm -rf "$tmp"; return 1; }
+validate_menu_syntax "$tmp/menu" || { rm -rf "$tmp"; return 1; }
+install -d -m 755 /usr/local/sbin /usr/local/lib/autoscript-optional || { rm -rf "$tmp"; return 1; }
 cp -a "$tmp/menu/optional-lib/." /usr/local/lib/autoscript-optional/ || return 1
 rm -rf "$tmp/menu/optional-lib"
 chmod +x "$tmp/menu/"*; cp -a "$tmp/menu/." /usr/local/sbin/ || return 1
@@ -798,8 +835,8 @@ print_success "Enable Service"
 function instal(){
 clear
 first_setup || { print_error "first_setup gagal; instalasi dihentikan"; exit 1; }
-make_folder_xray
-pasang_domain
+make_folder_xray || { print_error "Direktori akun gagal"; exit 1; }
+pasang_domain || { print_error "Pemilihan domain gagal"; exit 1; }
 nginx_install || { print_error "nginx_install gagal; instalasi dihentikan"; exit 1; }
 base_package || { print_error "base_package gagal; instalasi dihentikan"; exit 1; }
 if declare -F password_default >/dev/null 2>&1; then

@@ -82,8 +82,10 @@ try:
                 i.file_size>16*1024*1024):
                 raise ValueError("Path/jenis entri menu tidak valid")
             seen.add(name)
-        if 'menu/optional-lib/common.sh' not in seen or 'menu/ssh-sessions' not in seen:
-            raise ValueError("Arsip menu tidak lengkap")
+        required=('menu/menu', 'menu/m-ftr', 'menu/optional-features', 'menu/ssh-sessions', 'menu/ssh-monitor', 'menu/xray-account', 'menu/ssh-account-safe', 'menu/bot-account-patch', 'menu/auto-unlock', 'menu/autoscript_unlock.py', 'menu/xray-log-maintenance', 'menu/xray-proxy-ip', 'menu/autoscript-check-os', 'menu/health-monitor', 'menu/optional-lib/common.sh', 'menu/optional-lib/ss-config.py', 'menu/optional-lib/ss-template.json', 'menu/optional-lib/openvpn.sh', 'menu/optional-lib/noobzvpn.sh', 'menu/optional-lib/slowdns.sh', 'menu/optional-lib/udp-custom.sh', 'menu/optional-lib/udp-mini.sh', 'menu/optional-lib/shadowsocks.sh', 'menu/optional-lib/api.sh')
+        files={i.filename:i for i in infos if not i.is_dir()}
+        if any(name not in files or files[name].file_size==0 for name in required):
+            raise ValueError("Arsip menu tidak lengkap atau file wajib kosong")
         z.setpassword(b"HeyHeyMauDecryptYaAwokawok")
         if z.testzip() is not None: raise ValueError("CRC arsip tidak valid")
 except (OSError,ValueError,RuntimeError,NotImplementedError,zipfile.BadZipFile) as e:
@@ -112,7 +114,7 @@ ekstrak_menu() {
 
 pasang_menu() {
     cd "$WORK" || return 1
-    [[ -f menu/optional-features && -f menu/optional-lib/common.sh && -f menu/ssh-sessions && -f menu/ssh-monitor && -f menu/xray-account && -f menu/ssh-account-safe && -f menu/bot-account-patch && -f menu/auto-unlock && -f menu/autoscript_unlock.py && -f menu/xray-log-maintenance && -f menu/autoscript-check-os ]] || { echo "Arsip lama, update dibatalkan"; return 1; }
+    [[ -f menu/optional-features && -f menu/optional-lib/common.sh && -f menu/ssh-sessions && -f menu/ssh-monitor && -f menu/xray-account && -f menu/ssh-account-safe && -f menu/bot-account-patch && -f menu/auto-unlock && -f menu/autoscript_unlock.py && -f menu/xray-log-maintenance && -f menu/autoscript-check-os && -f menu/health-monitor ]] || { echo "Arsip lama, update dibatalkan"; return 1; }
     command -v python3 >/dev/null || { echo "python3 diperlukan"; return 1; }
     install -d -m 755 /usr/local/sbin /usr/local/lib/autoscript-optional || return 1
     cp -a menu/optional-lib/. /usr/local/lib/autoscript-optional/ || return 1
@@ -166,7 +168,7 @@ stage_limit() {
     for f in vmess vless trojan; do grep -q "quota-check $f" "$WORK/staged/Fls/$f" || return 1; done
 }
 validate_menu() {
-    [[ -f "$WORK/menu/xray-account" && -f "$WORK/menu/ssh-account-safe" && -f "$WORK/menu/xray-proxy-ip" && -f "$WORK/menu/autoscript-check-os" ]] || return 1
+    [[ -f "$WORK/menu/xray-account" && -f "$WORK/menu/ssh-account-safe" && -f "$WORK/menu/xray-proxy-ip" && -f "$WORK/menu/autoscript-check-os" && -f "$WORK/menu/health-monitor" ]] || return 1
     grep -q 'expire-due-trials' "$WORK/menu/xray-account" && grep -q 'expire-due-trials' "$WORK/menu/ssh-account-safe" || return 1
     python3 - "$WORK/menu" <<'PYVALID'
 import ast, pathlib, subprocess, sys
