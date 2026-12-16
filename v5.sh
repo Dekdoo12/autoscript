@@ -719,10 +719,12 @@ clear
 # from the same download or silently fall back when an existing pin disagrees.
 external_asset() {
     local name=$1 url=$2 dest=$3 pin expected actual tmp rc=0
-    case "$name" in acme-sh|xray-install|vnstat-2.6|gotop|geosite|geoip) ;; *) return 1;; esac
+    local -a retry=()
+    [[ "$name" != xray-core-1.8.24 ]] || retry=(--retry 3)
+    case "$name" in acme-sh|xray-install|xray-core-1.8.24|vnstat-2.6|gotop|geosite|geoip) ;; *) return 1;; esac
     pin="/etc/autoscript-optional/dependency-pins/$name.sha256"
     tmp=$(mktemp) || return 1
-    if ! curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 "$url" -o "$tmp" || [[ ! -s "$tmp" ]]; then
+    if ! curl -fsSL --proto '=https' --proto-redir '=https' "${retry[@]}" --connect-timeout 15 --max-time 120 "$url" -o "$tmp" || [[ ! -s "$tmp" ]]; then
         rm -f -- "$tmp"; return 1
     fi
     if [[ -e "$pin" || -L "$pin" ]]; then
@@ -810,53 +812,158 @@ echo "& plughin Account" >>/etc/vless/.vless.db
 echo "& plughin Account" >>/etc/trojan/.trojan.db
 echo "& plughin Account" >>/etc/ssh/.ssh.db
 }
-function install_xray() {
+# Integrate the proven menu/fixxray.sh release-based installation path.
+# No execution of a mutable XTLS/Xray-install main-branch shell script.
+xray_version_ok() {
+    local text
+    [[ -f "$1" && ! -L "$1" && -x "$1" ]] || return 1
+    text=$("$1" version 2>/dev/null) || return 1
+    [[ "$text" =~ ^Xray[[:space:]]+1\.8\.24([[:space:]]|$) ]]
+}
+xray_stage_file() {
+    local from=$1 dest=$2 mode=$3 stage
+    [[ ! -L "$dest" && ( ! -e "$dest" || -f "$dest" ) ]] || return 1
+    stage=$(mktemp "$(dirname "$dest")/.autoscript-xray.XXXXXXXX") || return 1
+    if install -m "$mode" "$from" "$stage" && mv -fT -- "$stage" "$dest"; then return 0; fi
+    rm -f -- "$stage"; return 1
+}
+xray_release_payload() {
+    local work=$1 bin=$2 geo=$3 pinroot=$4 base actual expected f
+    base=https://github.com/XTLS/Xray-core/releases/download/v1.8.24/Xray-linux-64.zip
+    # Old installer-script pins are not equivalent to a release ZIP pin.
+    if [[ ( -e "$pinroot/xray-install.sha256" || -L "$pinroot/xray-install.sha256" ) && ! -e "$pinroot/xray-core-1.8.24.sha256" && ! -L "$pinroot/xray-core-1.8.24.sha256" ]]; then
+        report_event FAILED 'Xray release pin' 1 'Existing installer pin requires a separately trusted xray-core-1.8.24.sha256 archive pin'
+        return 1
+    fi
+    external_asset xray-core-1.8.24 "$base" "$work/xray.zip" || { report_guard 'Download/verify Xray 1.8.24 archive' 1; return 1; }
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 --max-time 120 "$base.dgst" -o "$work/xray.dgst" || { report_guard 'Download Xray release checksum' 1; return 1; }
+    # XTLS .dgst is an OpenSSL digest list. Require exactly one SHA256 value.
+    expected=$(python3 - "$work/xray.dgst" <<'PYXRAYDIGEST'
+import re,sys
+from pathlib import Path
+p=Path(sys.argv[1])
+if p.stat().st_size > 65536: sys.exit(1)
+hits=[]
+for line in p.read_text().splitlines():
+    match=re.fullmatch(r'\s*SHA(?:2-)?256(?:\s*\([^)]*\))?\s*=\s*([0-9a-fA-F]{64})\s*',line,re.I)
+    if match: hits.append(match[1].lower())
+if len(hits)!=1: sys.exit(1)
+print(hits[0])
+PYXRAYDIGEST
+    ) || { report_guard 'Invalid Xray release checksum' 1; return 1; }
+    actual=$(sha256sum "$work/xray.zip") || return 1
+    [[ "${actual%% *}" == "$expected" ]] || { report_guard 'Xray release SHA256 mismatch' 1; return 1; }
+    # Extract only the three fixed regular files, not arbitrary archive paths.
+    python3 - "$work/xray.zip" "$work" <<'PYXRAYRELEASE' || { report_guard 'Xray release archive invalid' 1; return 1; }
+import shutil,stat,sys,zipfile
+from pathlib import Path
+archive, dest=map(Path,sys.argv[1:])
+with zipfile.ZipFile(archive) as z:
+    for name in ('xray','geoip.dat','geosite.dat'):
+        hits=[i for i in z.infolist() if i.filename==name]
+        if len(hits)!=1: raise ValueError('missing or duplicate release asset: '+name)
+        i=hits[0]; mode=stat.S_IFMT(i.external_attr>>16)
+        if i.is_dir() or mode not in (0,stat.S_IFREG) or i.flag_bits&1 or not 0<i.file_size<=128*1024*1024:
+            raise ValueError('invalid release asset: '+name)
+        if name!='xray' and i.file_size<=100000: raise ValueError('geodata too small')
+        with z.open(i) as incoming,(dest/name).open('xb') as out:
+            shutil.copyfileobj(incoming,out)
+PYXRAYRELEASE
+    chmod 700 "$work/xray" && xray_version_ok "$work/xray" || { report_guard 'Xray binary version is not 1.8.24' 1; return 1; }
+    [[ ! -L "$geo" && ( ! -e "$geo" || -d "$geo" ) ]] || { report_guard 'Unsafe Xray geodata directory' 1; return 1; }
+    mkdir -p -- "$geo" || return 1
+    for f in "$bin" "$geo/geoip.dat" "$geo/geosite.dat"; do
+        [[ ! -L "$f" && ( ! -e "$f" || -f "$f" ) ]] || { report_guard 'Unsafe Xray asset target' 1; return 1; }
+    done
+    # Like the manual helper, preserve usable existing geodata.
+    for f in geoip.dat geosite.dat; do
+        if [[ ! -s "$geo/$f" ]] || [[ $(stat -c%s "$geo/$f") -le 100000 ]]; then
+            xray_stage_file "$work/$f" "$geo/$f" 644 || { report_guard "Install Xray $f" 1; return 1; }
+        fi
+    done
+    xray_stage_file "$work/xray" "$bin" 755 || { report_guard 'Install Xray binary' 1; return 1; }
+    xray_version_ok "$bin" || { report_guard 'Check installed Xray version' 1; return 1; }
+    echo "Xray 1.8.24 official release SHA256 verified and installed."
+}
+xray_install_release() {
+    local work rc
+    # The installer preflight already supports x86_64 only.
+    if systemctl is-active --quiet xray; then
+        if xray_version_ok /usr/local/bin/xray && [[ -s /usr/local/share/xray/geosite.dat && -s /usr/local/share/xray/geoip.dat ]]; then
+            report_event WARN 'Existing Xray' 0 'Active Xray 1.8.24 retained; binary not replaced'
+            return 0
+        fi
+        report_guard 'Active Xray not safe to replace during fresh install' 1
+        return 1
+    fi
+    work=$(mktemp -d) || { report_guard 'Create Xray release staging' 1; return 1; }
+    if xray_release_payload "$work" /usr/local/bin/xray /usr/local/share/xray /etc/autoscript-optional/dependency-pins; then rc=0; else rc=$?; fi
+    rm -rf -- "$work"
+    return "$rc"
+}
+xray_setup_runtime() {
+    local logdir=$1 runtime=$2 tmpfiles=$3 f
+    id www-data >/dev/null 2>&1 || { report_guard 'Xray www-data user missing' 1; return 1; }
+    for f in "$logdir" "$runtime"; do
+        [[ ! -L "$f" && ( ! -e "$f" || -d "$f" ) ]] || { report_guard 'Unsafe Xray log/runtime directory' 1; return 1; }
+        mkdir -p -- "$f" && chown www-data:www-data "$f" && chmod 755 "$f" || return 1
+    done
+    for f in "$logdir/access.log" "$logdir/error.log"; do
+        [[ ! -L "$f" && ( ! -e "$f" || -f "$f" ) ]] || { report_guard 'Unsafe Xray log file' 1; return 1; }
+        touch "$f" && chown www-data:www-data "$f" && chmod 640 "$f" || return 1
+    done
+    # As in fixxray.sh, create /run/xray again after reboot. Preserve a custom
+    # tmpfiles entry instead of replacing it silently.
+    if [[ -e "$tmpfiles" || -L "$tmpfiles" ]]; then
+        [[ -f "$tmpfiles" && ! -L "$tmpfiles" ]] || return 1
+        if ! grep -Fxq 'd /run/xray 0755 www-data www-data -' "$tmpfiles"; then
+            report_event WARN 'Xray runtime tmpfiles' 0 'Existing custom tmpfiles entry preserved; verify reboot behavior'
+        fi
+    else
+        local stage
+        stage=$(mktemp "$(dirname "$tmpfiles")/.autoscript-xray.XXXXXXXX") || return 1
+        if printf 'd /run/xray 0755 www-data www-data -\n' > "$stage" && chmod 644 "$stage" && mv -fT -- "$stage" "$tmpfiles"; then :; else rm -f -- "$stage"; return 1; fi
+    fi
+}
+xray_prepare_config() {
+    local conf=$1 bin=$2 stage
+    [[ ! -L "$conf" && ( ! -e "$conf" || -f "$conf" ) ]] || { report_guard 'Unsafe Xray config target' 1; return 1; }
+    if [[ ! -s "$conf" ]]; then
+        stage=$(mktemp --suffix=.json "$(dirname "$conf")/.autoscript-config.XXXXXXXX") || return 1
+        if repo_get Cfg/config.json "$stage" && chown root:www-data "$stage" && chmod 640 "$stage" &&
+            runuser -u www-data -- "$bin" run -test -config "$stage" && mv -fT -- "$stage" "$conf"; then :;
+        else rm -f -- "$stage"; report_guard 'Download/validate default Xray config' 1; return 1; fi
+    else
+        # Never reset an existing non-empty config, even if invalid.
+        chown root:www-data "$conf" && chmod 640 "$conf" || return 1
+    fi
+    if grep -Eq '"protocol"[[:space:]]*:[[:space:]]*"shadowsocks"' "$conf"; then
+        report_guard 'Existing Shadowsocks config preserved; use update rather than fresh installer' 1
+        return 1
+    fi
+    runuser -u www-data -- "$bin" run -test -config "$conf" || { report_guard 'Xray config validation as www-data' 1; return 1; }
+}
+
+function xray_install_core() {
 clear
 print_install "Core Xray 1.8.24 Latest Version"
 # Recover indispensable downloader/extractor if an earlier APT group failed.
-# Never skip the original Xray fatal guard or install a different Xray version.
-if ! command -v curl >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
-    report_install_group curl unzip ca-certificates || :
+# If an Xray step fails, record it and let remaining installer stages continue.
+if ! command -v curl >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
+    report_install_group curl unzip ca-certificates python3 || :
 fi
-if ! command -v curl >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
-    report_guard "Xray required curl/unzip missing" 1
+if ! command -v curl >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
+    report_guard "Xray required curl/unzip/python3 missing" 1
     return 1
 fi
-domainSock_dir="/run/xray";! [ -d $domainSock_dir ] && mkdir  $domainSock_dir
-chown www-data.www-data $domainSock_dir
-latest_version="$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases | grep tag_name | sed -E 's/.*"v(.*)".*/\1/' | head -n 1)"
-local xray_installer xray_download
-xray_download=$(mktemp) || { report_guard "Stage Xray upstream installer" 1; return 1; }
-if external_asset xray-install https://github.com/XTLS/Xray-install/raw/main/install-release.sh "$xray_download"; then
-    xray_installer=$(cat -- "$xray_download")
-    rm -f -- "$xray_download"
-    report_xray_upstream bash -c "$xray_installer" @ install -u www-data --version 1.8.24 || return 1
-else
-    rm -f -- "$xray_download"
-    report_guard "Download or verify Xray upstream installer" 1
-    return 1
-fi
-repo_get Cfg/config.json /etc/xray/config.json || { report_guard "Download Cfg/config.json" "$?"; return 1; }
-if grep -Eq '"protocol"[[:space:]]*:[[:space:]]*"shadowsocks"' /etc/xray/config.json; then echo "Repo lama: konfigurasi optional belum tersedia" >&2; return 1; fi
-repo_get Fls/runn.service /etc/systemd/system/runn.service >/dev/null 2>&1
-domain=$(cat /etc/xray/domain)
-IPVS=$(cat /etc/xray/ipvps)
-print_success "Core Xray 1.8.24 Latest Version"
-clear
-curl -s ipinfo.io/city >>/etc/xray/city
-curl -s ipinfo.io/org | cut -d " " -f 2-10 >>/etc/xray/isp
-print_install "Memasang Konfigurasi Packet"
-repo_get Cfg/haproxy.cfg /etc/haproxy/haproxy.cfg || { report_guard "Download Cfg/haproxy.cfg" "$?"; return 1; }
-repo_get Cfg/xray.conf /etc/nginx/conf.d/xray.conf || { report_guard "Download Cfg/xray.conf" "$?"; return 1; }
-sed -i "s/xxx/${domain}/g" /etc/haproxy/haproxy.cfg
-sed -i "s/xxx/${domain}/g" /etc/nginx/conf.d/xray.conf
-repo_get Cfg/nginx.conf /etc/nginx/nginx.conf || { report_guard "Download Cfg/nginx.conf" "$?"; return 1; }
-test -s /etc/xray/xray.crt && test -s /etc/xray/xray.key || { echo "SSL belum tersedia" >&2; return 1; }
-(umask 077; cat /etc/xray/xray.crt /etc/xray/xray.key > /etc/haproxy/hap.pem.new) && chmod 600 /etc/haproxy/hap.pem.new && mv -f /etc/haproxy/hap.pem.new /etc/haproxy/hap.pem || { report_guard "Build HAProxy certificate bundle" "$?"; return 1; }
-nginx -t && haproxy -c -f /etc/haproxy/haproxy.cfg || { report_guard "Validate Nginx / HAProxy configuration" "$?"; return 1; }
-chmod +x /etc/systemd/system/runn.service
-rm -rf /etc/systemd/system/xray.service.d
-cat >/etc/systemd/system/xray.service <<EOF
+xray_install_release || return 1
+xray_setup_runtime /var/log/xray /run/xray /etc/tmpfiles.d/xray.conf || { report_guard 'Xray log/runtime setup' 1; return 1; }
+xray_prepare_config /etc/xray/config.json /usr/local/bin/xray || return 1
+# Preserve custom drop-ins; fresh installation does not need to delete them.
+[[ ! -L /etc/systemd/system/xray.service && ( ! -e /etc/systemd/system/xray.service || -f /etc/systemd/system/xray.service ) ]] || { report_guard 'Unsafe Xray unit target' 1; return 1; }
+local unit_stage
+unit_stage=$(mktemp /etc/systemd/system/.autoscript-xray.XXXXXXXX) || return 1
+cat >"$unit_stage" <<EOF || { rm -f -- "$unit_stage"; report_guard 'Write Xray systemd unit' 1; return 1; }
 [Unit]
 Description=Xray Service
 Documentation=https://github.com
@@ -868,14 +975,64 @@ AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
 ExecStart=/usr/local/bin/xray run -config /etc/xray/config.json
 Restart=on-failure
+RestartSec=3
 RestartPreventExitStatus=23
 LimitNOFILE=1000000
 LimitNPROC=65535
 [Install]
 WantedBy=multi-user.target
 EOF
+chmod 644 "$unit_stage" && mv -fT -- "$unit_stage" /etc/systemd/system/xray.service || { rm -f -- "$unit_stage"; report_guard 'Publish Xray systemd unit' 1; return 1; }
+systemctl daemon-reload && systemctl enable --now xray || { report_guard 'Start Xray 1.8.24' 1; return 1; }
+systemctl is-active --quiet xray || { report_guard 'Check Xray service after start' 1; return 1; }
+# Validate the stock loopback listener as in fixxray.sh without killing
+# unrelated services or trying to reset existing configurations.
+if command -v ss >/dev/null 2>&1; then
+    local attempt listening=0
+    for attempt in 1 2 3 4 5; do
+        if systemctl is-active --quiet xray && ss -ltnH "sport = :10001" | grep -Fq '127.0.0.1:10001'; then listening=1; break; fi
+        sleep 1
+    done
+    (( listening )) || { report_guard 'Xray loopback listener 127.0.0.1:10001 not ready' 1; return 1; }
+    echo "Xray 1.8.24 service active; loopback listener present."
+else
+    report_event WARN 'Xray loopback listener' 0 'ss unavailable; listener not checked'
+    echo "Xray 1.8.24 service active."
+fi
+print_success "Core Xray 1.8.24 Latest Version"
+}
+function xray_install_proxy() {
+repo_get Fls/runn.service /etc/systemd/system/runn.service >/dev/null 2>&1
+domain=$(cat /etc/xray/domain)
+IPVS=$(cat /etc/xray/ipvps)
+clear
+curl -s ipinfo.io/city >>/etc/xray/city
+curl -s ipinfo.io/org | cut -d " " -f 2-10 >>/etc/xray/isp
+print_install "Memasang Konfigurasi Packet"
+repo_get Cfg/haproxy.cfg /etc/haproxy/haproxy.cfg || { report_guard "Download Cfg/haproxy.cfg" "$?"; return 1; }
+repo_get Cfg/xray.conf /etc/nginx/conf.d/xray.conf || { report_guard "Download Cfg/xray.conf" "$?"; return 1; }
+sed -i "s/xxx/${domain}/g" /etc/haproxy/haproxy.cfg
+sed -i "s/xxx/${domain}/g" /etc/nginx/conf.d/xray.conf
+repo_get Cfg/nginx.conf /etc/nginx/nginx.conf || { report_guard "Download Cfg/nginx.conf" "$?"; return 1; }
+test -s /etc/xray/xray.crt && test -s /etc/xray/xray.key || { report_guard "SSL certificate files unavailable for HAProxy" 1; return 1; }
+(umask 077; cat /etc/xray/xray.crt /etc/xray/xray.key > /etc/haproxy/hap.pem.new) && chmod 600 /etc/haproxy/hap.pem.new && mv -f /etc/haproxy/hap.pem.new /etc/haproxy/hap.pem || { report_guard "Build HAProxy certificate bundle" "$?"; return 1; }
+nginx -t && haproxy -c -f /etc/haproxy/haproxy.cfg || { report_guard "Validate Nginx / HAProxy configuration" "$?"; return 1; }
+chmod +x /etc/systemd/system/runn.service
 print_success "Konfigurasi Packet"
 }
+function install_xray() {
+    local core_rc=0 proxy_rc=0
+    if systemctl is-active --quiet xray; then
+        report_event WARN 'Existing active Xray' 0 'Live Xray configuration and service preserved; use original Update Script for existing servers'
+        if xray_version_ok /usr/local/bin/xray; then return 0; else return 1; fi
+    fi
+    xray_install_core || core_rc=$?
+    if (( core_rc )); then report_guard 'Xray core setup' "$core_rc"; fi
+    xray_install_proxy || proxy_rc=$?
+    if (( proxy_rc )); then report_guard 'Nginx / HAProxy setup' "$proxy_rc"; fi
+    (( core_rc == 0 && proxy_rc == 0 ))
+}
+
 function ssh(){
 clear
 print_install "Memasang Password SSH"
