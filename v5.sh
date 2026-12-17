@@ -143,6 +143,10 @@ mkdir -p /run/lock || fatal_install "Tidak dapat membuat direktori lock."
 # Refuse destructive reinstall before changing any system settings or packages.
 exec 9>/run/lock/autoscript-install.lock || fatal_install "Tidak dapat membuka lock."
 flock -n 9 || { fatal_install "Instalasi lain sedang berjalan."; }
+[[ ! -e /run/autoscript-reboot-requested && ! -L /run/autoscript-reboot-requested ]] || fatal_install "Reboot VPS masih menunggu."
+for pending in /var/lib/autoscript-update/txn-*/IN_PROGRESS; do
+    [[ ! -e "$pending" && ! -L "$pending" ]] || fatal_install "Update lama belum tuntas; periksa salinan program sebelum instalasi."
+done
 for existing in /etc/autoscript-optional/repo /etc/xray/config.json /etc/xray/.lock.db /etc/ssh/.ssh.db /etc/vmess/.vmess.db /etc/vless/.vless.db /etc/trojan/.trojan.db /etc/bot/.bot.db /usr/local/sbin/optional-features; do
     if [[ -e "$existing" || -L "$existing" ]]; then
         fatal_install "Instalasi lama terdeteksi ($existing). Data tidak diubah. Gunakan UPDATE SCRIPT di README.md."
@@ -881,7 +885,7 @@ try:
                 i.file_size>16*1024*1024):
                 raise ValueError("Path/jenis entri menu tidak valid")
             seen.add(name)
-        required=('menu/menu', 'menu/fixxray.sh', 'menu/m-ftr', 'menu/optional-features', 'menu/ssh-sessions', 'menu/ssh-monitor', 'menu/xray-account', 'menu/ssh-account-safe', 'menu/bot-account-patch', 'menu/auto-unlock', 'menu/autoscript_unlock.py', 'menu/xray-log-maintenance', 'menu/xray-proxy-ip', 'menu/autoscript-check-os', 'menu/health-monitor', 'menu/optional-lib/common.sh', 'menu/optional-lib/ss-config.py', 'menu/optional-lib/ss-template.json', 'menu/optional-lib/openvpn.sh', 'menu/optional-lib/noobzvpn.sh', 'menu/optional-lib/slowdns.sh', 'menu/optional-lib/udp-custom.sh', 'menu/optional-lib/udp-mini.sh', 'menu/optional-lib/shadowsocks.sh', 'menu/optional-lib/api.sh')
+        required=('menu/menu', 'menu/boot-recovery', 'menu/fixxray.sh', 'menu/m-ftr', 'menu/optional-features', 'menu/ssh-sessions', 'menu/ssh-monitor', 'menu/xray-account', 'menu/ssh-account-safe', 'menu/bot-account-patch', 'menu/auto-unlock', 'menu/autoscript_unlock.py', 'menu/xray-log-maintenance', 'menu/xray-proxy-ip', 'menu/autoscript-check-os', 'menu/health-monitor', 'menu/optional-lib/common.sh', 'menu/optional-lib/ss-config.py', 'menu/optional-lib/ss-template.json', 'menu/optional-lib/openvpn.sh', 'menu/optional-lib/noobzvpn.sh', 'menu/optional-lib/slowdns.sh', 'menu/optional-lib/udp-custom.sh', 'menu/optional-lib/udp-mini.sh', 'menu/optional-lib/shadowsocks.sh', 'menu/optional-lib/api.sh')
         files={i.filename:i for i in infos if not i.is_dir()}
         if any(name not in files or files[name].file_size==0 for name in required):
             raise ValueError("Arsip menu tidak lengkap atau file wajib kosong")
@@ -993,12 +997,9 @@ chmod +x /etc/rc.local
 print_success "Menu Packet"
 }
 schedule_reboot() {
-cat >/etc/cron.d/daily_reboot <<-END
-SHELL=/bin/sh
-PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
-0 3 * * * root /sbin/reboot
-END
-printf "5\n" >/home/daily_reboot
+    # Fresh install: enable one-shot boot readiness, no unattended reboot by default.
+    /usr/local/sbin/boot-recovery install || return 1
+    printf 'Auto Reboot OFF (aktifkan melalui menu); Boot Recovery siap pada boot berikutnya.\n'
 }
 
 tune_sysctl() {

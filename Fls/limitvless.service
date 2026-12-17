@@ -1,7 +1,7 @@
 [Unit]
 Description=Limit Usage Xray Service
 Documentation=FighterTunnel
-After=syslog.target network-online.target
+After=syslog.target network-online.target xray.service
 
 [Service]
 User=root

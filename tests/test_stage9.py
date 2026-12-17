@@ -91,18 +91,18 @@ class HealthTests(unittest.TestCase):
     def test_reboot_and_interval(self):
         h.configure(monitor=True)
         bid=self.patch('boot_id',return_value='boot1')
-        rec=self.patch('record');res=self.patch('update_resources');self.patch('update_ssl');self.patch('update_units')
+        rec=self.patch('record');res=self.patch('update_resources');ssl=self.patch('update_ssl',return_value=True);self.patch('update_units');self.patch('scheduled_resources',return_value={});self.patch('show_units',return_value={});self.patch('certificate_signature',return_value=[1,2,3,4,5])
         with mock.patch.object(h.time,'monotonic',side_effect=[1000,1060,1180,100]):
             h.tick();h.tick();h.tick()
-            self.assertEqual(res.call_count,2);rec.assert_not_called()
+            self.assertEqual(res.call_count,2);self.assertEqual(ssl.call_count,1);rec.assert_not_called()
             bid.return_value='boot2';h.tick()
-        self.assertEqual(res.call_count,3);rec.assert_called_once_with(h.settings(),'health-reboot','server')
+        self.assertEqual(res.call_count,3);self.assertEqual(ssl.call_count,2);rec.assert_called_once_with(h.settings(),'health-reboot','server')
     def test_lock_contention_skips_tick(self):
         h.configure(monitor=True)
         with h.lock(h.ROOT/'tick.lock'),mock.patch.object(h,'resources') as r:
             self.assertEqual(h.tick(),0);r.assert_not_called()
     def test_readonly_check(self):
-        with mock.patch.object(h,'show_unit',return_value={}),mock.patch.object(h,'resources',return_value={'cpu':None}),mock.patch.object(h,'certificate_days',return_value=None),mock.patch.object(h,'local_ports',return_value={443}),mock.patch.object(h,'record') as rec:
+        with mock.patch.object(h,'show_units',return_value={}),mock.patch.object(h,'resources',return_value={'cpu':None}),mock.patch.object(h,'certificate_days',return_value=None),mock.patch.object(h,'local_ports',return_value={443}),mock.patch.object(h,'record') as rec:
             h.check();rec.assert_not_called()
         self.assertFalse(h.ROOT.exists())
     def test_telegram_event_format_validation(self):
