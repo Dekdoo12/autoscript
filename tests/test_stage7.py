@@ -80,11 +80,13 @@ class Stage7Tests(unittest.TestCase):
 if [[ $1 == show && "$*" == *Version* ]]; then echo 255; exit 0; fi
 unit=${@: -1}
 case "$1:$unit" in
+    is-enabled:limitvless.service) [[ ${DISABLED_QUOTA:-0} != 1 ]]; exit $?;;
     is-active:ssh.service) exit 3;;
     is-active:ssh.socket) exit 0;;
 esac
 if [[ $1 == show ]]; then
-    if [[ $unit == xray.service && ${FAIL_XRAY:-0} == 1 ]]; then printf 'LoadState=loaded\nActiveState=failed\nSubState=failed\n'
+    if [[ $unit == limitvmess.service && ${MISSING_QUOTA:-0} == 1 ]]; then printf 'LoadState=not-found\nActiveState=inactive\nSubState=dead\n'
+    elif [[ $unit == xray.service && ${FAIL_XRAY:-0} == 1 ]]; then printf 'LoadState=loaded\nActiveState=failed\nSubState=failed\n'
     else printf 'LoadState=loaded\nActiveState=active\nSubState=running\n'; fi
 elif [[ $1 == restart && $unit == xray.service && ${FAIL_XRAY:-0} == 1 ]]; then exit 3
 fi
@@ -99,6 +101,13 @@ exit 0
             good=subprocess.run([str(check),'--core'],env=dict(env,FAIL_XRAY='0'),capture_output=True,text=True)
             self.assertEqual(good.returncode,0,good.stdout+good.stderr)
             self.assertIn('OpenSSH (socket)',good.stdout)
+            self.assertRegex(good.stdout,r'limitvmess\s+: ON')
+            missing=subprocess.run([str(check),'--core'],env=dict(env,FAIL_XRAY='0',MISSING_QUOTA='1'),capture_output=True,text=True)
+            self.assertEqual(missing.returncode,1)
+            self.assertRegex(missing.stdout,r'limitvmess\s+: BELUM TERPASANG')
+            disabled=subprocess.run([str(check),'--core'],env=dict(env,FAIL_XRAY='0',DISABLED_QUOTA='1'),capture_output=True,text=True)
+            self.assertEqual(disabled.returncode,1)
+            self.assertIn('limitvless: belum enabled',disabled.stdout)
             bad=subprocess.run([str(check),'--core'],env=env,capture_output=True,text=True)
             self.assertEqual(bad.returncode,1)
             self.assertRegex(bad.stdout,r'xray\s+: FAILED')

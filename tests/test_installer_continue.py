@@ -63,7 +63,7 @@ class InstallContinue(unittest.TestCase):
         self.assertIn('OK | OpenSSH',log);self.assertIn('OK | Service Xray',log)
         self.assertNotIn('BAD_REBOOT',p.stdout);self.assertNotIn('BAD_NOTIF',p.stdout)
         self.assertIn('DILEWATI | Jadwal reboot bawaan',log)
-    def xray_case(self,core,start,repair,menu=0):
+    def xray_case(self,core,start,repair,menu=0,notif=0):
         f=XRAY_FLOW+FLOW.replace('/usr/local/sbin/xray-log-maintenance','stub_log').replace('/usr/local/sbin/autoscript-check-os','stub_check')
         names='prepare_xray_dirs first_setup make_folder_xray pasang_domain nginx_install base_package pasang_ssl install_proxy ssh ins_SSHD ins_dropbear ins_vnstat ins_backup install_firewall_rules ins_swab ins_Fail2ban install_geo ins_epro profile core_limit verify_core_quota stub_log stub_check tune_sysctl set_server_hostname systemctl schedule_reboot restart_system'
         stubs='\n'.join(n+'(){ echo "MOCK '+n+'"; }' for n in names.split())
@@ -72,6 +72,7 @@ class InstallContinue(unittest.TestCase):
         menu(){{ return {menu}; }}
         start_unit(){{ if [[ $1 == xray ]]; then return {start}; fi; }}
         repair_xray_install(){{ echo REPAIR_RAN; return {repair}; }}
+        restart_system(){{ return {notif}; }}
         """+f+'\ninstal\nexit $?')
     def test_xray_core_failure_recovers_and_installs_limits(self):
         p,log=self.xray_case(1,0,0)
@@ -118,6 +119,56 @@ class InstallContinue(unittest.TestCase):
                 p=subprocess.run(['bash','-c',script,'_',mode],capture_output=True,text=True)
                 self.assertEqual(p.returncode,expect,p.stderr)
                 self.assertEqual(conf.read_text(),'{"inbounds":[]}')
+    def test_php_fallback_keeps_no_recommends(self):
+        p,log=self.run_mock("""
+        apt-get(){
+            [[ $1 == install && $2 == -y && $3 == --no-install-recommends ]] || exit 99
+            [[ $# == 4 ]]
+        }
+        run_step PHP install_packages --no-install-recommends php-fpm php-cli php-mysql
+        INSTALL_FINISHED=1
+        exit 0
+        """)
+        self.assertEqual(p.returncode,0);self.assertIn('OK | PHP',log)
+        base=SOURCE[SOURCE.index('function base_package()'):SOURCE.index('valid_domain()')]
+        self.assertNotRegex(base,r'(?m)^\s+.*\sphp(?:\s|$)')
+        self.assertIn('install_packages --no-install-recommends php-fpm php-cli php-mysql',base)
+    def test_notification_outcomes(self):
+        fn=SOURCE[SOURCE.index('restart_system() {'):SOURCE.index('function pasang_ssl()')]
+        for mode,expect in [('empty',2),('load_fail',1),('ok',0),('api_error',1),('invalid_json',1),('network',1)]:
+            with self.subTest(mode=mode):
+                script=fn+"""
+                MODE="$1"
+                KEY=mock; CHATID=-1001; BOTKEY_LOAD_OK=1
+                URL=https://example.invalid/telegram
+                ipsaya=192.0.2.10; domain=test.example; TIME=17-Dec
+                Password=SHOULD_NOT_SEND; Username=SHOULD_NOT_SEND
+                [[ $MODE != empty ]] || KEY=
+                [[ $MODE != load_fail ]] || BOTKEY_LOAD_OK=0
+                wget(){ echo '192.0.2.10 testuser 2030-01-01'; }
+                curl(){
+                    [[ $MODE != empty && $MODE != load_fail ]] || exit 99
+                    [[ "$*" == *--data-urlencode* && "$*" != *SHOULD_NOT_SEND* ]] || exit 99
+                    case $MODE in
+                        ok) echo '{"ok":true}';;
+                        api_error) echo '{"ok":false,"error_code":400}';;
+                        invalid_json) echo bad;;
+                        network) return 28;;
+                    esac
+                }
+                restart_system
+                """
+                p=subprocess.run(['bash','-c',script,'_',mode],capture_output=True,text=True)
+                self.assertEqual(p.returncode,expect,p.stderr)
+    def test_unconfigured_notification_is_not_install_error(self):
+        p,log=self.xray_case(0,0,0,notif=2)
+        self.assertEqual(p.returncode,0)
+        self.assertIn('INFO | Notifikasi instalasi',log)
+        self.assertIn('Peringatan: 0',log)
+    def test_notification_failure_only_warning(self):
+        p,log=self.xray_case(0,0,0,notif=1)
+        self.assertEqual(p.returncode,0)
+        self.assertIn('PERINGATAN | Notifikasi instalasi',log)
     def test_missing_menu_no_repair(self):
         p,log=self.xray_case(1,0,0,1)
         self.assertEqual(p.returncode,1);self.assertNotIn('REPAIR_RAN',p.stdout)

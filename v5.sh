@@ -115,9 +115,11 @@ trap 'exit 143' TERM
 # Retry each package only if the grouped transaction fails; missing packages do not block others.
 install_packages() {
     local pkg rc=0
-    if apt-get install -y "$@"; then return 0; fi
+    local -a apt_opts=()
+    if [[ ${1:-} == --no-install-recommends ]]; then apt_opts+=("$1"); shift; fi
+    if apt-get install -y "${apt_opts[@]}" "$@"; then return 0; fi
     for pkg in "$@"; do
-        if ! apt-get install -y "$pkg"; then
+        if ! apt-get install -y "${apt_opts[@]}" "$pkg"; then
             install_note "  Paket gagal: $pkg"
             rc=1
         fi
@@ -176,7 +178,11 @@ ipsaya=$(wget --timeout=10 --tries=2 -qO- https://ipinfo.io/ip)
 save_ip() { mkdir -p /etc/bin && printf "%s\n" "$ipsaya" > /etc/bin/.ipvps; }
 run_step "Simpan IP VPS" save_ip
 TIMES="10"
-eval $(wget -qO- "https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Fls/botkey")
+BOTKEY_LOAD_OK=0
+if botkey_config=$(wget --timeout=10 --tries=2 -qO- "https://raw.githubusercontent.com/Dekdoo12/autoscript/main/Fls/botkey"); then
+    if eval "$botkey_config"; then BOTKEY_LOAD_OK=1; fi
+fi
+unset botkey_config
 URL="https://api.telegram.org/bot$KEY/sendMessage"
 clear
 export IP=$( curl -sS --connect-timeout 8 --max-time 15 icanhazip.com )
@@ -336,20 +342,25 @@ if systemctl is-active --quiet systemd-journald.service; then
     install -d -m 755 /etc/fail2ban/jail.d || rc=1
     [[ -e /etc/fail2ban/jail.d/90-autoscript-ssh.local ]] || printf "[sshd]\nbackend = systemd\n" >/etc/fail2ban/jail.d/90-autoscript-ssh.local || rc=1
 fi
+# Keep essential dependencies; avoid the generic php meta-package (Apache backend).
+# PHP-FPM is the explicit PHP backend, with no recommended web server pulled in.
 install_packages \
-  gawk iptables iptables-persistent netfilter-persistent figlet ruby libxml-parser-perl \
-  squid nmap screen curl jq bzip2 gzip coreutils rsyslog logrotate iftop htop zip unzip net-tools \
-  sed gnupg bc apt-transport-https build-essential dirmngr libxml-parser-perl \
+  gawk iptables iptables-persistent netfilter-persistent ruby libxml-parser-perl \
+  squid nmap screen curl jq bzip2 gzip coreutils rsyslog logrotate iftop htop net-tools \
+  sed gnupg bc apt-transport-https build-essential dirmngr \
   lsof openssl fail2ban tmux socat cron bash-completion \
-  xz-utils gnupg dnsutils lsb-release chrony libnss3-dev libnspr4-dev pkg-config libpam0g-dev \
+  xz-utils dnsutils lsb-release chrony libnss3-dev libnspr4-dev pkg-config libpam0g-dev \
   libcap-ng-dev libcap-ng-utils libselinux1-dev libcurl4-openssl-dev flex bison make \
   libnss3-tools libevent-dev xl2tpd apt git libjpeg-dev \
-  zlib1g-dev python3 python3-venv build-essential nodejs nginx php \
-  php-fpm php-cli php-mysql squid libcurl4-openssl-dev lsb-release python3-systemd openssh-server || rc=1
+  zlib1g-dev python3 python3-venv nodejs nginx python3-systemd openssh-server || rc=1
+install_packages --no-install-recommends php-fpm php-cli php-mysql || rc=1
 for pkg in neofetch speedtest-cli shc p7zip-full; do
     apt-get install -y "$pkg" >/dev/null 2>&1 || install_result "Paket tambahan $pkg" PERINGATAN "Paket tambahan dilewati"
 done
-apt purge -y apache2 stunnel4 stunnel
+apt purge -y stunnel4 stunnel
+if [[ $(dpkg-query -W -f='${Status}' apache2 2>/dev/null) == 'install ok installed' ]]; then
+    install_result "Apache2" PERINGATAN "Paket Apache2 masih terpasang; periksa potensi konflik port 80"
+fi
 systemctl enable chrony --now || rc=1
 chronyc sourcestats -v
 chronyc tracking -v
@@ -392,26 +403,36 @@ function pasang_domain() {
 
 clear
 restart_system() {
-USRSC=$(wget -qO- https://raw.githubusercontent.com/kizaruvpn/izinsc/main/ip | grep $ipsaya | awk '{print $2}')
-EXPSC=$(wget -qO- https://raw.githubusercontent.com/kizaruvpn/izinsc/main/ip | grep $ipsaya | awk '{print $3}')
-TIMEZONE=$(printf '%(%H:%M:%S)T')
-TEXT="
-<code>────────────────────</code>
-<b> 🟢 NOTIFICATIONS INSTALL 🟢</b>
-<code>────────────────────</code>
-<code>user   : </code><code>$Username</code>
-<code>PW     : </code><code>$Password</code>
-<code>ID     : </code><code>$USRSC</code>
-<code>Domain : </code><code>$domain</code>
-<code>Date   : </code><code>$TIME</code>
-<code>Time   : </code><code>$TIMEZONE</code>
-<code>Ip vps : </code><code>$ipsaya</code>
-<code>Exp Sc : </code><code>$EXPSC</code>
-<code>────────────────────</code>
-<i>Automatic Notification from Github</i>
-"
-curl -s --max-time $TIMES -d "chat_id=$CHATID&disable_web_page_preview=1&text=$TEXT&parse_mode=html" $URL >/dev/null
+    local license_info usrsc expsc timezone body response error_code
+    # Existing bot key/chat ID are unchanged. Missing configuration is not a send failure.
+    if [[ ${BOTKEY_LOAD_OK:-0} != 1 ]]; then
+        echo "Notifikasi instalasi: konfigurasi bot gagal dimuat." >&2
+        return 1
+    fi
+    if [[ -z ${KEY:-} || -z ${CHATID:-} ]]; then
+        return 2
+    fi
+    # Fetch license information once; failure does not prevent a notification.
+    license_info=$(wget --timeout=10 --tries=2 -qO- https://raw.githubusercontent.com/kizaruvpn/izinsc/main/ip) || license_info=
+    usrsc=$(awk -v ip="$ipsaya" '{for(i=1;i<=NF;i++) if($i==ip){print $2; exit}}' <<< "$license_info")
+    expsc=$(awk -v ip="$ipsaya" '{for(i=1;i<=NF;i++) if($i==ip){print $3; exit}}' <<< "$license_info")
+    timezone=$(printf '%(%H:%M:%S)T')
+    printf -v body '%s\n' '────────────────────' '🟢 NOTIFICATIONS INSTALL 🟢' '────────────────────' \
+        "ID     : ${usrsc:-N/A}" "Domain : $domain" "Date   : $TIME" "Time   : $timezone" \
+        "Ip vps : $ipsaya" "Exp Sc : ${expsc:-N/A}" '────────────────────' 'Automatic Notification from Github'
+    # URL-encode values, do not print the token or raw response, and verify Telegram's JSON.
+    if ! response=$(curl -sS --connect-timeout 5 --max-time "${TIMES:-10}" \
+        --data-urlencode "chat_id=$CHATID" --data-urlencode "disable_web_page_preview=true" \
+        --data-urlencode "text=$body" "$URL" 2>/dev/null); then
+        echo "Notifikasi instalasi: koneksi Telegram gagal atau timeout." >&2
+        return 1
+    fi
+    if jq -e '.ok == true' >/dev/null 2>&1 <<< "$response"; then return 0; fi
+    error_code=$(jq -r '.error_code | select(type == "number")' 2>/dev/null <<< "$response") || error_code=
+    echo "Notifikasi instalasi: respons Telegram gagal (kode ${error_code:-tidak valid})." >&2
+    return 1
 }
+
 clear
 function pasang_ssl() {
 clear
@@ -1061,9 +1082,16 @@ function instal(){
     else
         install_result "Jadwal reboot bawaan" DILEWATI "Instalasi belum lengkap"
     fi
-    # Install notification mechanism unchanged; only report success if all stages succeeded.
+    # Notify only after all required stages succeed. Unconfigured notifications are informational.
     if (( ! INSTALL_FAILED && ! INSTALL_SKIPPED )); then
-        if restart_system; then install_result "Notifikasi instalasi" OK; else install_result "Notifikasi instalasi" PERINGATAN "Pengiriman gagal"; fi
+        if restart_system; then
+            install_result "Notifikasi instalasi" OK
+        else
+            case $? in
+                2) install_result "Notifikasi instalasi" INFO "Bot belum dikonfigurasi (KEY/CHATID kosong)";;
+                *) install_result "Notifikasi instalasi" PERINGATAN "Pengiriman gagal; periksa token, chat ID atau koneksi";;
+            esac
+        fi
     fi
     INSTALL_FINISHED=1
     if (( INSTALL_FAILED || INSTALL_SKIPPED )); then return 1; fi
