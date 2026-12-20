@@ -5,6 +5,12 @@
 ### PERINTAH UPDATE 
 <pre><code>wget -q https://raw.githubusercontent.com/Dekdoo12/autoscript/main/update.sh && chmod +x update.sh && ./update.sh</code></pre>
 
+### RILIS V1.9 — TAHAP 8
+- Pasangan: API V1.6 (sudah ada di Optional/api-source.zip) dan Bot V5.2.4.
+- Update VPS lama melalui menu 8, kemudian menu 13 -> 7 -> 5 untuk API terpasang. Tidak perlu reboot/reinstall.
+- Ikuti AUDIT_TAHAP_8.md (panduan upgrade dan checklist staging) sebelum produksi. 388 tes lokal lulus; pengujian VPS langsung dan QRIS live belum dilakukan.
+- API tetap opsional. Jika update API terputus dan meninggalkan staging, jangan hapus cadangan atau memaksa reinstall; periksa manual.
+
 ### FITUR TAMBAHAN
 - Tambah Swap 1GiB
 - Pemasangan yang dinamis

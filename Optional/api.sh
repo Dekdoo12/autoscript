@@ -1,5 +1,5 @@
 #!/bin/bash
-# Source API V1.5; installed only by explicit optional action.
+# Source API V1.6; installed only by explicit optional action.
 # All managed program files live below one dedicated path. Configuration and journal are separate.
 API_STAGE_PARENT=/opt
 API_HOME=/opt/serversellvpn-autoscript
@@ -9,7 +9,7 @@ API_DROP=/etc/systemd/system/apisellvpn.service.d/90-autoscript-api.conf
 API_JOURNAL=/var/lib/serversellvpn/transactions
 API_LEGACY_DIRS=(/etc/apisellvpn /opt/apisellvpn /var/lib/apisellvpn /var/log/apisellvpn /root/apisellvpn)
 API_LEGACY_FILES=(/root/apiserver /usr/local/bin/apisellvpn /usr/bin/apisellvpn /usr/local/sbin/apisellvpn /lib/systemd/system/apisellvpn.service)
-API_SOURCE_SHA=1bdc6b6a820fd3ecf3d5883b588804a9faa329b29d21d7ef5bdba113d4846aaf
+API_SOURCE_SHA=4cdbc1b8ba88a5be339add377179db97894494b876e1dcd0d72050fd7d93ee5a
 API_NODE_VERSION=22.24.0
 API_NODE_SHA=d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2
 api_present() {
@@ -164,7 +164,17 @@ api_fresh_key() {
 # Prepare before stopping the service; retain config and journal; rollback program on failure.
 api_deploy() (
  local mode=$1 stage old active=0 legacy=0 unit_created=0 drop_created=0 env_created=0 moved=0 candidate=0 committed=0
- local confirm fingerprint= newfinger= stopped=0
+ local confirm fingerprint= newfinger= stopped=0 leftover
+ for leftover in "$API_STAGE_PARENT"/.serversellvpn-stage.*; do
+  if [[ -e $leftover || -L $leftover ]]; then
+   echo "Ada staging API tersisa: $leftover. Periksa hasil update sebelumnya dan salinan program; jangan hapus sebelum verifikasi."
+   return 1
+  fi
+ done
+ [[ ! -L $API_HOME ]] || { echo 'Path program API symlink; deployment dibatalkan.'; return 1; }
+ if [[ -e $API_HOME && ! -f $API_HOME/VERSION ]]; then
+  echo 'Direktori program API tidak memiliki VERSION; jangan timpa data yang tidak dikenali.'; return 1
+ fi
  if [[ $mode == update ]]; then
   exists_unit apisellvpn.service || { echo 'Service API tidak ditemukan. Periksa instalasi parsial.'; return 1; }
   if [[ ! -f $API_HOME/VERSION ]]; then api_legacy_compatible || return 1; legacy=1; fi

@@ -36,7 +36,7 @@ systemctl() {
 api_present() { exists_unit apisellvpn.service || [[ -e $API_HOME || -e $API_ENV ]]; }
 api_prepare() {
  [[ ! -f $tmp/failprepare ]] || return 1
- echo 1.5 >"$1/VERSION"; cat "$tmp/payload" >"$1/api.js"
+ echo 1.6 >"$1/VERSION"; cat "$tmp/payload" >"$1/api.js"
 }
 api_probe() { [[ ! -e $tmp/failprobe ]]; }
 api_env_fingerprint() { if [[ -e $tmp/keychanged && -e $API_DROP ]]; then echo different; else echo original; fi; }
@@ -57,6 +57,10 @@ touch "$tmp/failprepare"
 if run_action update api <<< y; then exit 1; fi
 [[ $(cat "$API_HOME/api.js") == second && $(status api) == ACTIVE ]]
 rm "$tmp/failprepare"
+mkdir "$tmp/.serversellvpn-stage.interrupted"
+if run_action update api <<< y; then exit 1; fi
+[[ $(cat "$API_HOME/api.js") == second && $(status api) == ACTIVE ]]
+rmdir "$tmp/.serversellvpn-stage.interrupted"
 run_action disable api
 [[ $(status api) == INACTIVE ]]
 run_action update api <<< y
