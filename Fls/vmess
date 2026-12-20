@@ -2,5 +2,5 @@
 # Core quota: use exact account identity and a durable non-reset Xray counters.
 while true; do
     sleep 5
-    /usr/local/sbin/xray-account quota-check vmess
+    /usr/local/sbin/xray-account quota-check vmess --shared
 done

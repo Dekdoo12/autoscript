@@ -9,7 +9,7 @@ set -e
 installed() { [[ -f "$tmp/data" ]]; }
 exists_unit() { installed; }
 systemctl() { case $1 in daemon-reload) return 0;; is-active|is-enabled) [[ -f "$tmp/on" ]];; *) return 0;; esac; }
-install_feature() { echo 'ACCOUNT_DATA' >"$tmp/data"; }
+install_feature() { echo 'ACCOUNT_DATA' >"$tmp/data"; if [[ $1 == api ]]; then touch "$tmp/on"; fi; }
 enable_feature() { touch "$tmp/on"; }
 disable_feature() { rm -f "$tmp/on"; }
 remove_feature() { rm -f "$tmp/data"; }

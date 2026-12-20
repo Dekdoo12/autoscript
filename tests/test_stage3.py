@@ -106,7 +106,7 @@ class Stage3(unittest.TestCase):
     def test_quota_batch_and_failure_retains_usage(self):
         for user in ('alice','bob','free'):self.create('trojan',user)
         x.renew_account('trojan','free','1','0','0')
-        with mock.patch.object(x,'stats_delta',side_effect=[3*1073741824,3*1073741824,None]), mock.patch.object(x,'service_epoch',return_value='e'*32), mock.patch.object(x,'checkpoint_before_restart'):
+        with mock.patch.object(x,'stats_batch',return_value=None), mock.patch.object(x,'stats_delta',side_effect=[3*1073741824,3*1073741824,None]), mock.patch.object(x,'service_epoch',return_value='e'*32), mock.patch.object(x,'checkpoint_before_restart'):
             x.restart.reset_mock();self.assertEqual(x.quota_check('trojan'),1)
             self.assertEqual(x.restart.call_count,1)
         self.assertEqual({e['user'] for e in x.parse_config(x.CONF.read_text())[2]},{'free'})

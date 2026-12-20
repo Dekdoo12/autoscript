@@ -43,3 +43,26 @@
 - Always Use HTTPS : OFF
 - UNDER ATTACK MODE : OFF
 ```
+
+
+### Perbaikan API Tahap 3 — V1.6
+- Trial SSH baru limit 1 IP dengan scheduler identitas/expiry; trial lama 99 tetap dikenali. API V1.3 memerlukan helper trial ini.
+- Kuota Xray 0 eksplisit unlimited; file kuota hilang/kosong tidak lagi dianggap unlimited saat unlock. Audit data lama dahulu pada VPS uji. Update menu tidak otomatis mengganti limit pelanggan.
+- Tidak mengubah perintah instalasi/update, token, backup, setting monitor atau fitur opsional. Lihat RIWAYAT_PERBAIKAN_API.md.
+
+### Perbaikan API Tahap 4 — V1.7
+- Worker kuota VMess/VLESS/Trojan berbagi satu query statistik non-reset; fallback per akun dengan batas waktu dan cursor. Status service tetap independen.
+- Over-quota lintas protokol dan trial jatuh tempo bersama diproses dalam satu transaksi/restart jika perlu.
+- Optimasi scan SSH dan access.log IP Xray; tidak mengubah nilai limit, kebijakan lock/unlock, pengaturan monitor atau jadwal reboot.
+- Setelah upload source lengkap ke GitHub, gunakan Update Script menu 8 pada VPS uji agar menu.zip dan wrapper Fls terpasang bersama. Tidak perlu menjalankan installer fresh. Update dapat menjeda/restart worker, bukan jaminan tanpa gangguan. Lihat RIWAYAT_PERBAIKAN_API.md.
+
+### Perbaikan API Tahap 7 — V1.8
+Upload seluruh isi `autoscript-main` ke repo GitHub yang sama (termasuk `Optional/api-source.zip` dan `Cdy/menu.zip`). Perintah instal/update di atas tetap.
+
+- VPS lama: jalankan Update Script menu 8 terlebih dahulu, kemudian menu 13 (Optional Features) -> 7 (API) -> 5 (Update API). Jangan reinstall VPS.
+- VPS baru: setelah instal autoscript, API tidak otomatis dipasang. Menu 13 -> 7 -> 1 (Instal); masukkan AUTH_KEY API yang dipakai bot. API memakai port 5888 yang sama.
+- API lama hanya dimigrasikan otomatis jika `apisellvpn.service` aktif, unit standar root dan AUTH_KEY dapat diverifikasi. Program baru dipasang melalui drop-in tanpa mengganti unit asal. Jika unit custom, tidak aktif atau konfigurasi tidak bisa divalidasi, migrasi dibatalkan; jangan hapus API lama untuk memaksa update. API baru yang dinonaktifkan dapat diupdate tanpa dihidupkan.
+- API baru memakai Node 22.24.0 Linux x86_64 dengan runtime sendiri dan SHA256 resmi; npm memasang Express 4.x secara lokal. VPS perlu akses HTTPS ke GitHub, nodejs.org dan registry.npmjs.org, serta python3/curl/tar/xz/sha256sum/timeout. Tidak mengubah Node sistem/bot. Tidak ada download runtime saat instal/update autoscript biasa.
+- Update API aktif menjeda API; selesaikan transaksi bot terlebih dahulu (terutama status RUNNING/UNKNOWN). Update mempertahankan key, konfigurasi service, journal `/var/lib/serversellvpn/transactions`, dan akun pelanggan. Challenge HTTP(S) loopback bukan verifikasi koneksi dari bot luar VPS. Buka port 5888 hanya untuk sumber yang dipercaya melalui firewall/provider bila perlu; HTTP lama tidak terenkripsi, TLS mengikuti konfigurasi API tahap 5. Tidak perlu reboot.
+- Pilihan 3 = disable dan simpan data; 2 = aktifkan + startup saat reboot; 4 = hapus permanen termasuk jurnal transaksi API (konfirmasi HAPUS). Jangan hapus ketika ada transaksi bot belum selesai. Path legacy tidak dikenal tidak dapat dijamin bersih.
+- Lihat RIWAYAT_PERBAIKAN_API.md. Pengujian offline saja; tahap 8 pengujian VPS dan audit akhir.

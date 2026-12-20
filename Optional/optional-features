@@ -15,8 +15,8 @@ if [[ $# -gt 0 ]]; then
     case "$cmd" in
       status) status "$f";; active) [[ $(status "$f") == ACTIVE ]];;
       restart-active) if [[ $(status "$f") == ACTIVE ]]; then restart_feature "$f"; else exit 0; fi;;
-      install|enable|disable|uninstall) [[ $EUID == 0 ]] || exit 1; run_action "$cmd" "$f";;
-      *) echo 'Gunakan: optional-features [status|active|restart-active|install|enable|disable|uninstall] FITUR'; exit 2;;
+      install|enable|disable|uninstall|update) [[ $EUID == 0 ]] || exit 1; run_action "$cmd" "$f";;
+      *) echo 'Gunakan: optional-features [status|active|restart-active|install|enable|disable|uninstall|update] FITUR'; exit 2;;
     esac
     exit $?
 fi
@@ -99,17 +99,19 @@ submenu() {
         ui_init
         ui_top; ui_title "$name MANAGER"; ui_rule
         ui_field STATUS "$(status "$f")"
+        if [[ $f == api ]]; then ui_field VERSI "$(api_version)"; fi
         ui_rule
         ui_row ' 1.) Instal' "$UI_GREEN"
         ui_row ' 2.) Aktifkan'
         ui_row ' 3.) Nonaktifkan'
         ui_row '     (simpan data)' "$UI_YELLOW"
         ui_row ' 4.) Hapus permanen' "$UI_RED"
+        if [[ $f == api ]]; then ui_row ' 5.) Update API'; fi
         ui_rule; ui_row ' 0.) Batal'; ui_bottom
         printf '\n'
         read -rp 'Pilih : ' pick || return
         case "$pick" in
-            1) act=install;; 2) act=enable;; 3) act=disable;; 4) act=uninstall;; 0) return;; *) continue;;
+            1) act=install;; 2) act=enable;; 3) act=disable;; 4) act=uninstall;; 5) [[ $f == api ]] || continue; act=update;; 0) return;; *) continue;;
         esac
         run_action "$act" "$f"; local rc=$?
         if ((rc)); then echo "Gagal / dibatalkan (kode $rc). Periksa pesan di atas."; else echo "Selesai. Status: $(status "$f")"; fi

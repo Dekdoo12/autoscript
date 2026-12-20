@@ -38,7 +38,7 @@ installed() { case $1 in
  udp-custom) [[ -e /root/udp/udp-custom ]] || exists_unit udp-custom.service;;
  udp-mini) [[ -e /usr/local/kyt/udp-mini ]] || exists_unit udp-mini-1.service;;
  noobzvpn) [[ -d /etc/noobzvpns ]] || command -v noobzvpns >/dev/null || exists_unit noobzvpns.service;;
- api) exists_unit apisellvpn.service || [[ -e /root/apiserver || -e /etc/apisellvpn || -e /opt/apisellvpn ]];; esac; }
+ api) api_present;; esac; }
 status() {
  local f=$1 u total=0 running=0 found=0 wanted
  wanted=$(cat "$STATE/$f" 2>/dev/null)
@@ -84,6 +84,7 @@ remove_feature() { "remove_${1//-/_}"; }
 enable_feature() { local f=$1; case $f in
  shadowsocks) ss_setup && ss_change enable && svc_on "$f";;
  slowdns) svc_on "$f" && slow_legacy_off && slow_fw on;;
+ api) enable_api;;
  openvpn) printf "net.ipv4.ip_forward=1\n" >/etc/sysctl.d/90-autoscript-openvpn.conf && sysctl -w net.ipv4.ip_forward=1 && ovpn_fw on && svc_on "$f";;
  *) svc_on "$f";; esac; }
 disable_feature() { local f=$1; case $f in
@@ -98,14 +99,24 @@ run_action() {
  ( flock -n 9 || { echo 'Operasi lain sedang berjalan'; return 1; }
  st=$(status "$f"); case $act in
   install) if [[ $st != 'NOT INSTALLED' ]]; then echo 'Sudah ada / parsial. Aktifkan atau hapus dahulu; data tidak ditimpa.'; return 1; fi
+    mark "$f" partial
     if [[ $f == api ]]; then
-      echo 'API menggunakan installer pihak ketiga yang belum diaudit.'
-      read -rp 'Lanjut? [y/N] ' confirm || return 1; [[ $confirm == y || $confirm == Y ]] || return 1
-    fi
-    mark "$f" partial; if install_feature "$f" && enable_feature "$f" && [[ $(status "$f") == ACTIVE ]]; then mark "$f" active; else disable_feature "$f" >/dev/null 2>&1 || :; echo 'Instalasi gagal/parsial; service dihentikan sebisa mungkin. Gunakan Hapus setelah memeriksa log.'; return 1; fi;;
+      if install_feature "$f" && [[ $(status "$f") == ACTIVE ]]; then mark "$f" active
+      else
+        if ! installed "$f"; then rm -f "$STATE/$f"; fi
+        echo 'Instalasi API gagal. Periksa pesan; program kandidat dibatalkan.'; return 1
+      fi
+    elif install_feature "$f" && enable_feature "$f" && [[ $(status "$f") == ACTIVE ]]; then mark "$f" active; else disable_feature "$f" >/dev/null 2>&1 || :; echo 'Instalasi gagal/parsial; service dihentikan sebisa mungkin. Gunakan Hapus setelah memeriksa log.'; return 1; fi;;
+  update) [[ $f == api ]] || { echo 'Update terpisah hanya untuk API'; return 1; }
+    installed "$f" || { echo 'Instal API terlebih dahulu'; return 1; }
+    update_api || return 1
+    if systemctl is-active --quiet apisellvpn.service; then mark "$f" active
+    elif any_enabled "$f"; then echo 'API enabled tetapi tidak berjalan; periksa service.'
+    else mark "$f" inactive; fi;;
   enable) installed "$f" || { echo 'Instal fitur terlebih dahulu'; return 1; }; enable_feature "$f" && [[ $(status "$f") == ACTIVE ]] && mark "$f" active || return 1;;
   disable) installed "$f" || { echo 'Fitur belum terpasang'; return 1; }; disable_feature "$f" && mark "$f" inactive || return 1;;
   uninstall) echo "PERINGATAN: data khusus $f akan dihapus permanen. Data bersama tidak dihapus."
+    if [[ $f == api ]]; then echo 'Jurnal transaksi API juga dihapus. Selesaikan transaksi bot yang belum pasti sebelum melanjutkan.'; fi
     read -rp 'Ketik HAPUS untuk konfirmasi: ' confirm || return 1; [[ $confirm == HAPUS ]] || return 1
     if installed "$f"; then disable_feature "$f" || { echo 'Gagal menghentikan fitur, penghapusan dibatalkan'; return 1; }; fi
     remove_feature "$f" || { mark "$f" partial; return 1; }; systemctl daemon-reload || return 1

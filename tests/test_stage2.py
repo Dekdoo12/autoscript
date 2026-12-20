@@ -89,6 +89,7 @@ class Timers(unittest.TestCase):
         for proto,user,exp in accounts:
             cfg=add(cfg,proto,user,exp)
             path=x.IP_LIMITS/proto/'ip'/user; path.parent.mkdir(parents=True,exist_ok=True); path.write_text('1')
+            q=x.QUOTAS/proto/user; q.parent.mkdir(parents=True,exist_ok=True); q.write_text('0')
         x.CONF.write_text(cfg)
     def lock_x(self,p,u):
         self.assertEqual(x.change('lock',p,u,'ip',(2,1)),0)
@@ -116,7 +117,7 @@ class Timers(unittest.TestCase):
         t.set_duration('xray',1)
         self.assertEqual(x.change('lock','vmess','manual','CLI'),0)
         for base,val in ((x.QUOTAS,100),(x.USAGES,120)):
-            path=base/'vless'/'quota'; path.parent.mkdir(parents=True); path.write_text(str(val))
+            path=base/'vless'/'quota'; path.parent.mkdir(parents=True,exist_ok=True); path.write_text(str(val))
         self.assertEqual(x.change('lock','vless','quota','quota',(120,100)),0)
         self.lock_x('trojan','ip'); self.due_x()
         self.assertEqual(x.timed_accounts(),0)

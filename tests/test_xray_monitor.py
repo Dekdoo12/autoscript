@@ -62,6 +62,7 @@ class XrayTest(unittest.TestCase):
             tmp=pathlib.Path(d); self.set_paths(tmp)
             cfg=add(BASE,'trojan','alice')
             x.CONF.write_text(cfg)
+            (x.QUOTAS/'trojan').mkdir(parents=True); (x.QUOTAS/'trojan'/'alice').write_text('0')
             with mock.patch.object(x,'verify_config',return_value=True),mock.patch.object(x,'active',return_value=True),mock.patch.object(x,'restart',side_effect=[False,True]),mock.patch.object(x,'notify') as note:
                 with self.assertRaises(x.Failure): x.change('lock','trojan','alice','CLI')
                 self.assertEqual(x.CONF.read_text(),cfg)

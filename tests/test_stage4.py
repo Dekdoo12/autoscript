@@ -57,7 +57,7 @@ class Stage4Tests(unittest.TestCase):
     def test_stats_failure_reports_nonzero_without_usage_loss(self):
         self.case.create('vmess','alice')
         u=x.USAGES/'vmess'/'alice';u.write_text('42')
-        with mock.patch.object(x,'service_epoch',return_value='a'), mock.patch.object(x,'stats_delta',return_value=None):
+        with mock.patch.object(x,'stats_batch',return_value=None), mock.patch.object(x,'service_epoch',return_value='a'), mock.patch.object(x,'stats_delta',return_value=None):
             self.assertEqual(x.quota_check('vmess'),1)
         self.assertEqual(u.read_text(),'42')
     def test_web_expiry_updates_all_protocols(self):
