@@ -1,5 +1,5 @@
 #!/bin/bash
-# Source API V1.6; installed only by explicit optional action.
+# Source API V1.6.1; installed only by explicit optional action.
 # All managed program files live below one dedicated path. Configuration and journal are separate.
 API_STAGE_PARENT=/opt
 API_HOME=/opt/serversellvpn-autoscript
@@ -9,7 +9,7 @@ API_DROP=/etc/systemd/system/apisellvpn.service.d/90-autoscript-api.conf
 API_JOURNAL=/var/lib/serversellvpn/transactions
 API_LEGACY_DIRS=(/etc/apisellvpn /opt/apisellvpn /var/lib/apisellvpn /var/log/apisellvpn /root/apisellvpn)
 API_LEGACY_FILES=(/root/apiserver /usr/local/bin/apisellvpn /usr/bin/apisellvpn /usr/local/sbin/apisellvpn /lib/systemd/system/apisellvpn.service)
-API_SOURCE_SHA=4cdbc1b8ba88a5be339add377179db97894494b876e1dcd0d72050fd7d93ee5a
+API_SOURCE_SHA=19b85a83de63da4e8ece50cdd701a8701c29c2a582d7e6667233464a80dd32ec
 API_NODE_VERSION=22.24.0
 API_NODE_SHA=d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2
 api_present() {

@@ -8,7 +8,7 @@ class ApiOptionalStage7(unittest.TestCase):
         self.assertNotIn('drive.google.com',text)
         with zipfile.ZipFile(p) as z:
             self.assertIsNone(z.testzip())
-            self.assertEqual(z.read('VERSION'),b'1.6\n')
+            self.assertEqual(z.read('VERSION'),b'1.6.1\n')
             self.assertIn('express',json.loads(z.read('package.json'))['dependencies'])
             self.assertIn(b'Idempotency-Key',z.read('api.js'))
             for f in ('account_bridge.py','transaction_bridge.py','account_maintenance.py','reseller_ctl.py'):

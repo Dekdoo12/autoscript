@@ -161,3 +161,9 @@ Jalankan pada instance demo yang dapat di-reset, bukan pelanggan aktif:
 - Verifikasi dependency dan dependency audit di staging (npm install sesuai README, npm ls, npm audit), runtime Node, Python, paket OS dan TLS; hindari update mayor dependency otomatis ke produksi.
 - V4 lama tidak dijadikan pasangan produksi rilis ini; belum dites dengan kontrak POST baru. Komunikasi HTTP bawaan/API GET legacy tidak terenkripsi; TLS atau jalur privat perlu konfigurasi operator. Jangan aktifkan VPN_API_REQUIRE_TX=1 sebelum memverifikasi semua client reguler kompatibel.
 - Jika semua tes live lulus, dokumentasikan OS, versi runtime, hasil dan tanggal. Rilis ini adalah kandidat akhir yang lulus tes lokal, bukan sertifikasi produksi 100%.
+
+## API V1.6.1 — Integrasi Bot Tahap 11 (autoscript V1.9.1)
+- Mengemas patch klasifikasi REJECTED/UNKNOWN di account_bridge.py langsung di paket API, VERSION serta package.json versi baru; menyinkronkan checksum di Optional/api.sh dan menu terenkripsi.
+- Pesan penolakan helper hanya dipercaya untuk kombinasi operasi/pesan yang diaudit dan hash helper yang cocok sebelum dan setelah pemanggilan. SSH renew hanya memperoleh penolakan definitif bila expiry, DB, limit dan jadwal berhasil diverifikasi kembali, dengan helper yang sesuai.
+- Helper berbeda, timeout, rollback gagal, operasi parsial dan hasil tidak cukup bukti tetap UNKNOWN. Tidak mengubah format receipt /transaction atau jurnal idempotensi, tidak memaksa penyelesaian jurnal lama.
+- Update tetap menu 8 lalu 13 → 7 → 5. Tidak menginstal API otomatis saat update script. Tidak mengubah helper, konfigurasi atau akun pelanggan. Lihat PERBAIKAN_API_TAHAP_11.md.

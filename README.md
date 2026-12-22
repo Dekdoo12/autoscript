@@ -5,6 +5,14 @@
 ### PERINTAH UPDATE 
 <pre><code>wget -q https://raw.githubusercontent.com/Dekdoo12/autoscript/main/update.sh && chmod +x update.sh && ./update.sh</code></pre>
 
+### RILIS V1.9.1 — Integrasi API Bot Tahap 11
+- API V1.6.1 kini sudah menyatu dalam `Optional/api-source.zip` dan menu update resmi. Tidak perlu mengunggah atau menyalin patch `vps-api-tahap11` secara manual ke setiap VPS.
+- Upload isi arsip rilis ke **root repository GitHub autoscript yang sama**, termasuk `Optional/api-source.zip`, `Optional/api.sh` dan `Cdy/menu.zip`. Jangan upload ZIP luar saja.
+- Pada VPS lama: backup dan hentikan transaksi aktif; jalankan **menu 8 (Update Script)** terlebih dahulu, kemudian **menu 13 (Optional Features) → 7 (API) → 5 (Update API)**. Tunggu hingga muncul API V1.6.1. Tidak perlu reinstall autoscript, reboot atau edit AUTH_KEY.
+- API tetap opsional. Hanya update API secara eksplisit; API yang OFF tidak otomatis dinyalakan. Update API aktif menjeda service sementara dan menggunakan staging/rollback installer lama. Journal dan pengaturan API dipertahankan.
+- API membedakan penolakan yang terbukti sebelum perubahan dari kegagalan yang belum pasti. Hasil yang tidak terverifikasi tetap UNKNOWN supaya Bot Tahap 11 tidak refund secara salah. Helper SSH/Xray, port, profil, database, domain, dan konfigurasi VPN tidak diganti oleh patch API.
+- Panduan lengkap: `PERBAIKAN_API_TAHAP_11.md`. Uji pada satu VPS staging dahulu; pengujian lokal tidak membuktikan kompatibilitas VPS produksi.
+
 ### RILIS V1.9 — TAHAP 8
 - Pasangan: API V1.6 (sudah ada di Optional/api-source.zip) dan Bot V5.2.4.
 - Update VPS lama melalui menu 8, kemudian menu 13 -> 7 -> 5 untuk API terpasang. Tidak perlu reboot/reinstall.
